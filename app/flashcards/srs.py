@@ -9,11 +9,13 @@
     fair  (△) … 段階そのまま。期日 = 評価日 + 今の段階の間隔（新規なら翌日）
     again (✖) … 段階 0 に戻し、期日 = 翌日
 
-1日の区切りは午前2時（0:00〜1:59 は前日扱い）。
+1日の区切りは午前2時（0:00〜1:59 は前日扱い）。日本時間で判定する（timeutil.py）。
 """
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta
+
+from . import timeutil
 
 INTERVALS: tuple[int, ...] = (1, 3, 7, 14, 30, 60, 120)
 MAX_STAGE = len(INTERVALS)
@@ -36,7 +38,7 @@ def interval_for(stage: int) -> int:
 
 def study_date(now: datetime | None = None, boundary_hour: int = DAY_BOUNDARY_HOUR) -> date:
     """学習上の「今日」。午前 boundary_hour 時より前は前日として扱う。"""
-    now = now or datetime.now()
+    now = now or timeutil.now()
     return (now - timedelta(hours=boundary_hour)).date()
 
 

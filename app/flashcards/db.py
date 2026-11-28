@@ -9,7 +9,7 @@ import sqlite3
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
-from . import cloze, srs
+from . import cloze, srs, timeutil
 from .subjects import SUBJECTS, check_subject
 from .tags import normalize_tags
 
@@ -234,7 +234,7 @@ class Store:
 
     def __init__(self, conn: sqlite3.Connection, clock=None):
         self.conn = conn
-        self.clock = clock or datetime.now
+        self.clock = clock or timeutil.now
 
     # ---- 時刻 ----
     def now(self) -> datetime:

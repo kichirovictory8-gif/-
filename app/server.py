@@ -5,6 +5,10 @@
     python server.py --port 8800   # ポートを指定
     python server.py --lan         # iPad など同じ Wi-Fi の機器からも使う（パスコード必須）
     python server.py --create-shortcut  # デスクトップにショートカットを作る（Windows）
+    python server.py --list-backups     # バックアップの一覧
+    python server.py --verify-backup F  # バックアップ F を検査する
+    python server.py --backup-now       # 今すぐバックアップを作る
+    python server.py --restore [F]      # バックアップから復元する（確認あり。F を省くと一覧から選ぶ）
 
 データの場所は環境変数 YAKUSHI_FLASH_DIR で変更できる。
 """
@@ -18,7 +22,6 @@ import threading
 import traceback
 import urllib.request
 import webbrowser
-from datetime import datetime
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -26,7 +29,9 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from flashcards import APP_ID, VERSION, cloze, db, gen, io_json, lan, past, shortcut, srs, stats, storage  # noqa: E402
+from flashcards import APP_ID, VERSION, cloze, config, db, gen, io_json, lan, past, shortcut, srs, stats, storage, timeutil  # noqa: E402
+from flashcards import applog, backup_cli  # noqa: E402
+from flashcards.applog import logger  # noqa: E402
 from flashcards.bulk import parse_bulk  # noqa: E402
 from flashcards.subjects import SUBJECTS  # noqa: E402
 
@@ -39,8 +44,9 @@ CSRF_HEADER = "X-Yakushi-Flash"
 class App:
     """サーバー全体で共有する状態。SQLite へのアクセスはロックで1本化する。"""
 
-    def __init__(self, db_file: Path, lan_mode: bool = False):
+    def __init__(self, db_file: Path, lan_mode: bool = False, cfg: config.Config | None = None):
         self.db_file = db_file
+        self.cfg = cfg or config.Config()
         self.conn = db.connect(db_file, threadsafe=True)
         self.lock = threading.Lock()
         self.store = db.Store(self.conn)
@@ -49,7 +55,36 @@ class App:
 
     @property
     def backups(self) -> Path:
-        return storage.backup_dir(self.db_file.parent)
+        return storage.backup_dir(self.db_file.parent, self.cfg.backup.dir)
+
+    def scheduled_backup(self) -> dict | None:
+        """起動時・定期の自動バックアップ。失敗してもサーバーは止めない（ログと画面に出す）。"""
+        try:
+            with self.lock:
+                return storage.scheduled_backup(self.conn, self.backups, self.cfg.backup)
+        except Exception as e:   # バックアップの失敗で学習を止めない
+            logger.error("自動バックアップに失敗しました: %s", e)
+            print(f"  ※ 自動バックアップに失敗しました: {e}")
+            return None
+
+
+class BackupScheduler(threading.Thread):
+    """起動中も定期的に自動バックアップを確認する（既定 1 時間ごとに確認し、必要なときだけ作る）。"""
+
+    def __init__(self, app: App, check_seconds: float = 3600):
+        super().__init__(daemon=True, name="backup-scheduler")
+        self.app = app
+        self.check_seconds = check_seconds
+        self.stop_event = threading.Event()
+
+    def run(self):
+        while not self.stop_event.wait(self.check_seconds):
+            r = self.app.scheduled_backup()
+            if r and r.get("created"):
+                print(f"  自動バックアップ: {Path(r['created']).name}")
+
+    def stop(self):
+        self.stop_event.set()
 
 
 class ApiError(Exception):
@@ -160,6 +195,8 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": e.args[0] if e.args else "見つかりません"}, 404)
         except ValueError as e:
             self._json({"error": str(e)}, 400)
+        except storage.BackupError as e:
+            self._json({"error": str(e)}, 500)
         except Exception as e:  # 想定外
             traceback.print_exc()
             self._json({"error": f"内部エラー: {e}"}, 500)
@@ -325,7 +362,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if route == ("GET", "export"):
             data = io_json.export_data(conn)
-            name = f"yakushi-flash_{datetime.now():%Y%m%d_%H%M%S}.json"
+            name = f"yakushi-flash_{timeutil.now():%Y%m%d_%H%M%S}.json"
             body_bytes = json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8")
             return self._send(200, body_bytes, "application/json; charset=utf-8",
                               {"Content-Disposition": f'attachment; filename="{name}"'})
@@ -472,7 +509,35 @@ def main(argv=None) -> int:
     ap.add_argument("--no-browser", action="store_true")
     ap.add_argument("--lan", action="store_true", help="同じ Wi-Fi の機器（iPad など）からも使う")
     ap.add_argument("--create-shortcut", action="store_true", help="デスクトップにショートカットを作って終了")
+    ap.add_argument("--list-backups", action="store_true", help="バックアップの一覧を表示して終了")
+    ap.add_argument("--verify-backup", metavar="FILE", help="バックアップ（またはデータファイル）を検査して終了")
+    ap.add_argument("--backup-now", action="store_true", help="今すぐバックアップを作って終了")
+    ap.add_argument("--restore", nargs="?", const="", metavar="FILE",
+                    help="バックアップから復元して終了（確認あり。FILE を省くと一覧から選ぶ）")
     args = ap.parse_args(argv)
+
+    data = storage.data_dir()
+    applog.setup(data)
+    try:
+        cfg = config.load(data)
+    except ValueError as e:
+        print(e)
+        return 1
+    db_file = storage.db_path()
+    bdir = storage.backup_dir(data, cfg.backup.dir)
+    if args.list_backups:
+        backup_cli.list_backups(bdir)
+        return 0
+    if args.verify_backup:
+        return backup_cli.verify(Path(args.verify_backup))
+    if args.backup_now:
+        return backup_cli.backup_now(db_file, bdir)
+    if args.restore is not None:
+        busy = [p for p in range(args.port, args.port + 20) if running_instance(p)]
+        if busy:
+            print(f"アプリが起動中です（ポート {busy[0]}）。黒い画面を閉じてアプリを終了してから、もう一度実行してください。")
+            return 1
+        return backup_cli.restore(db_file, bdir, args.restore)
 
     if args.create_shortcut:
         try:
@@ -497,9 +562,15 @@ def main(argv=None) -> int:
             webbrowser.open(f"http://127.0.0.1:{args.port}/")
         return 0
 
-    db_file = storage.db_path()
-    app = App(db_file, lan_mode=args.lan)
-    auto = storage.auto_backup(app.conn, app.backups)
+    marker = storage.backup_marker(db_file)
+    if marker is not None:
+        print(f"{db_file} はバックアップのファイルです（{marker.get('label', '')}、作成 {marker.get('created_at', '')}）。")
+        print("バックアップを通常のデータファイルとして使い始めると、取り違えの原因になるため起動しません。")
+        print("バックアップから戻すときは restore.bat（python server.py --restore）を使ってください。")
+        logger.error("バックアップの印が付いたファイルを通常の DB として開こうとしたため起動を中止しました: %s", db_file)
+        return 1
+    app = App(db_file, lan_mode=args.lan, cfg=cfg)
+    auto = (app.scheduled_backup() or {}).get("created")
     app.store.cleanup_images()
 
     server = None
@@ -522,6 +593,7 @@ def main(argv=None) -> int:
     print(" 薬剤師国試 フラッシュカード")
     print(f"  画面        : {url}")
     print(f"  データファイル: {db_file}")
+    print(f"  バックアップ  : {app.backups}")
     if auto:
         print(f"  自動バックアップ: {auto.name}")
     if args.lan:
@@ -540,13 +612,17 @@ def main(argv=None) -> int:
     print("=" * 60)
     if not args.no_browser:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
+    scheduler = BackupScheduler(app)
+    scheduler.start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        scheduler.stop()
         server.server_close()
-        app.conn.close()
+        with app.lock:
+            app.conn.close()
     return 0
 
 

@@ -31,7 +31,7 @@ import json
 import sqlite3
 from datetime import date, datetime
 
-from . import APP_ID, cloze, srs
+from . import APP_ID, cloze, srs, timeutil
 from .db import MAX_IMAGE_BYTES, MAX_THUMB_BYTES, SESSION_RE, sniff_mime
 from .subjects import check_subject
 from .tags import normalize_tags
@@ -44,7 +44,7 @@ MODES = ("append", "replace")
 
 
 def export_data(conn: sqlite3.Connection, now: datetime | None = None) -> dict:
-    now = now or datetime.now()
+    now = now or timeutil.now()
     cards = []
     reviews_by_card: dict[int, list[dict]] = {}
     for r in conn.execute(
@@ -149,7 +149,7 @@ def _validate_generated(data) -> list[dict]:
             row[k] = str(row[k] or "")
         row["spans"] = row["spans"] if isinstance(row["spans"], str) else "[]"
         row["trigger"] = str(row["trigger"] or "manual")
-        row["created_at"] = str(row["created_at"] or datetime.now().isoformat(timespec="seconds"))
+        row["created_at"] = str(row["created_at"] or timeutil.now().isoformat(timespec="seconds"))
         row["created_date"] = str(row["created_date"] or row["created_at"][:10])
         out.append(row)
     return out
@@ -164,7 +164,7 @@ def _validate_memos(data) -> list[dict]:
         if subject:
             check_subject(subject)
         out.append({"text": str(m["text"]).strip()[:2000], "subject": subject,
-                    "created_at": str(m.get("created_at") or datetime.now().isoformat(timespec="seconds"))})
+                    "created_at": str(m.get("created_at") or timeutil.now().isoformat(timespec="seconds"))})
     return out
 
 
@@ -182,7 +182,7 @@ def _validate_images(data) -> list[dict]:
         out.append({"id": im["id"], "mime": mime, "width": int(im.get("width") or 0),
                     "height": int(im.get("height") or 0), "data": raw, "thumb": thumb,
                     "thumb_mime": sniff_mime(thumb) if thumb else None,
-                    "created_at": str(im.get("created_at") or datetime.now().isoformat(timespec="seconds"))})
+                    "created_at": str(im.get("created_at") or timeutil.now().isoformat(timespec="seconds"))})
     return out
 
 

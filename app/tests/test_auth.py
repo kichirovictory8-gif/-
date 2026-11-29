@@ -212,6 +212,29 @@ class LanModeTest(ClientMixin, unittest.TestCase):
         self.assertIn("Max-Age=0", h["Set-Cookie"])
         self.assertEqual(self.call("GET", "/api/meta", cookie=pc)[0], 401)
 
+    def test_keep_alive_connection(self):
+        """同じ接続（keep-alive）で続けて要求しても、要求ごとにセッションを確かめる（ログイン後・解除後）。"""
+        import http.client
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+        self.addCleanup(conn.close)
+
+        def req(method, path, body=None, cookie=None):
+            h = {"Host": f"127.0.0.1:{self.port}", "X-Yakushi-Flash": "1", "Content-Type": "application/json"}
+            if cookie:
+                h["Cookie"] = cookie
+            conn.request(method, path, json.dumps(body) if body is not None else None, h)
+            r = conn.getresponse()
+            r.read()
+            return r.status, r.getheader("Set-Cookie")
+
+        self.assertEqual(req("GET", "/api/meta")[0], 401)
+        s, set_cookie = req("POST", "/api/login", {"passcode": self.code})
+        cookie = set_cookie.split(";")[0]
+        self.assertEqual(req("GET", "/api/meta", cookie=cookie)[0], 200)
+        devices = self.call("GET", "/api/devices", cookie=cookie)[1]
+        self.app.auth.revoke(devices[0]["id"])
+        self.assertEqual(req("GET", "/api/meta", cookie=cookie)[0], 401)   # 解除はすぐに効く
+
     def test_revoke_others(self):
         a, b, c = self.login(), self.login(), self.login()
         self.assertEqual(self.call("POST", "/api/devices/revoke-others", {}, cookie=a)[0], 403)

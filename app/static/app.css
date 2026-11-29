@@ -271,6 +271,7 @@ ol.steps li { margin: 3px 0; }
 /* ---- パスコード ---- */
 .login { max-width: 520px; margin: 40px auto; }
 .login input { font-size: 28px; letter-spacing: .3em; width: 9em; text-align: center; font-variant-numeric: tabular-nums; }
+.login input.pw { font-size: 18px; letter-spacing: normal; width: 16em; max-width: 100%; text-align: left; }
 .passcode { font-size: 26px; font-weight: 700; letter-spacing: .2em; font-variant-numeric: tabular-nums; }
 
 /* ---- タッチ操作（iPad など） ---- */

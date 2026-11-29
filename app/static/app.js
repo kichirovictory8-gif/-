@@ -34,7 +34,7 @@ async function api(method, path, body) {
   try { res = await fetch("/api/" + path, opt); }
   catch { throw new Error("アプリに接続できません。黒い画面（サーバー）が閉じていないか確認してください"); }
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && data.auth) { showLogin(); throw new Error(data.error); }
+  if (res.status === 401 && data.auth) { showLogin(data.mode); throw new Error(data.error); }
   if (!res.ok) throw new Error(data.error || `エラー（${res.status}）`);
   return data;
 }
@@ -1373,20 +1373,32 @@ async function pageWeak(params) {
 /* ---------- データ ---------- */
 async function pageData() {
   const m = await api("GET", "meta");
-  const ipad = !m.is_local ? `<div class="panel"><h2>iPad から使用中</h2>
-      <p class="sub">データは PC の下のファイルに保存されています。バックアップや取り込みも PC のファイルに対して行われます。</p></div>`
-    : m.lan ? `<div class="panel"><h2>iPad から使う</h2>
-      <p class="sub">iPad を PC と同じ Wi-Fi につなぎ、Safari で次のアドレスを開いて、パスコードを入力してください。</p>
-      ${(m.lan_urls || []).length ? m.lan_urls.map(u => `<div class="path" style="margin:4px 0">${esc(u)}</div>`).join("")
-        : `<p class="r-again">この PC の Wi-Fi のアドレスが見つかりませんでした。Wi-Fi につながっているか確認してください。</p>`}
-      <div class="row" style="margin-top:10px"><span class="sub">パスコード</span><span class="passcode" id="code">${esc(m.passcode)}</span>
-        <button class="btn small" id="newcode">パスコードを変更する</button></div>
-      <p class="sub">パスコードを変更すると、登録済みの iPad はすべて入力し直しになります（iPad をなくしたときなど）。</p></div>`
+  const urls = (m.lan_urls || []).length ? m.lan_urls.map(u => `<div class="path" style="margin:4px 0">${esc(u)}</div>`).join("")
+    : `<p class="r-again">この PC の Wi-Fi のアドレスが見つかりませんでした。Wi-Fi につながっているか確認してください。</p>`;
+  const ipad = m.mode === "cloud" ? `<div class="panel"><h2>クラウドモードで使用中</h2>
+      <p class="sub">Tailscale でつないだ自分の端末から使っています。パスワードの変更はサーバーで <b>python server.py --set-password</b> を実行します（変更すると全端末がログアウトします）。</p></div>`
+    : m.mode === "lan" ? `<div class="panel"><h2>iPad から使う</h2>
+      ${m.is_local ? "" : `<p class="sub">データは PC の下のファイルに保存されています。バックアップや取り込みも PC のファイルに対して行われます。</p>`}
+      <p class="sub">iPad を PC と同じ Wi-Fi につなぎ、Safari で次のアドレスを開いて、<b>登録用パスコード</b>を入力してください。</p>
+      ${urls}
+      <p class="sub">登録用パスコードは <b>PC の黒い画面</b>に表示されています（安全のため、この画面には表示しません）。一度入力した端末は、次回から入力不要です。</p>
+      <div class="row" style="margin-top:6px">
+        <span class="sub">新しい端末の登録：</span><b id="regState">${m.registration_open ? "受付中" : "停止中"}</b>
+        <button class="btn small" id="regToggle">${m.registration_open ? "登録を止める" : "登録を再開する"}</button>
+        <button class="btn small" id="reissue">パスコードを再発行する</button></div>
+      <p class="sub">登録したい端末をすべて登録したら「登録を止める」にすると、パスコードを知られても新しい端末は入れません。
+        再発行しても登録済みの端末はそのまま使えます。</p></div>`
     : `<div class="panel"><h2>iPad から使うには</h2>
       <p class="sub">いまは PC 専用モードで起動しています。黒い画面を閉じ、<b>start_ipad.bat</b> で起動し直すと、同じ Wi-Fi の iPad から使えます（パスコード付き）。</p></div>`;
+  const devices = m.mode === "local" ? "" : `<div class="panel"><h2>登録済みの端末</h2>
+      <div id="devList"><p class="sub">読み込み中…</p></div>
+      <div class="row" style="margin-top:10px"><button class="btn small" id="revokeOthers">この端末以外をすべて解除</button>
+        <button class="btn small" id="logout">この端末からログアウト</button></div>
+      <p class="sub">iPad をなくしたときは、その端末の「解除」を押してください。解除した端末は、もう一度${m.mode === "cloud" ? "パスワード" : "パスコード"}を入れるまで使えません。</p></div>`;
   $main.append(h(`<div>
     <h1>データ（バックアップ・書き出し・取り込み）</h1>
     ${ipad}
+    ${devices}
     ${m.can_shortcut ? `<div class="panel"><h2>デスクトップのショートカット</h2>
       <div class="row"><button class="btn primary" id="sc">デスクトップにショートカットを作る</button>
         <span class="sub">「国試フラッシュカード」と「国試フラッシュカード（iPad）」の2つを作ります（同じ名前があれば作り直します）。</span></div></div>` : ""}
@@ -1396,13 +1408,16 @@ async function pageData() {
       <h2 style="margin-top:16px">バックアップ</h2>
       <div class="row"><button class="btn primary" id="bk">今すぐバックアップを作る</button>
         <span class="sub">保存先：</span><span class="path">${esc(m.backup_dir)}</span></div>
-      <p class="sub">起動時にも1日1回、自動でバックアップを作ります（最新14個を残します）。JSONの取り込み前にも自動で作ります。</p>
+      <p class="sub">起動時と、起動中も${esc(String(m.backup_policy.interval_hours))}時間ごとに自動でバックアップを作り、作った直後に壊れていないか検査します。
+        自動のものは日ごと${esc(String(m.backup_policy.keep_daily))}個・週ごと${esc(String(m.backup_policy.keep_weekly))}個・月ごと${esc(String(m.backup_policy.keep_monthly))}個を残します。
+        手動・JSONの取り込み前・復元前のバックアップは自動では消しません。</p>
       <h2 style="margin-top:16px">バックアップから戻す</h2>
       <ol class="steps sub">
         <li>黒い画面（サーバー）を閉じてアプリを終了する</li>
-        <li>上の <b>flashcards.db</b> を別名（例：flashcards_old.db）に変える</li>
-        <li>戻したいバックアップファイルをコピーし、名前を <b>flashcards.db</b> に変えて同じフォルダに置く</li>
+        <li>アプリのフォルダの <b>restore.bat</b> をダブルクリックする</li>
+        <li>一覧から戻したいバックアップの番号を入力し、内容を確認して <b>yes</b> と入力する（今のデータは自動でバックアップされます）</li>
         <li>アプリを起動し直す</li></ol>
+      <p class="sub">バックアップのファイルの名前を変えて置いても起動しません（取り違えを防ぐため）。必ず restore.bat で戻してください。</p>
     </div>
     <div class="grid g2" style="margin-top:16px">
       <div class="panel"><h2>JSONで書き出す</h2>
@@ -1419,9 +1434,52 @@ async function pageData() {
     </div>
     <p class="sub" style="margin-top:16px">バージョン ${esc(m.version)}</p>
   </div>`));
-  $main.querySelector("#newcode")?.addEventListener("click", async () => {
-    if (!confirm("パスコードを変更します。登録済みの iPad はすべて新しいパスコードの入力が必要になります。よろしいですか？")) return;
-    try { const r = await api("POST", "lan/passcode", {}); $main.querySelector("#code").textContent = r.passcode; toast("パスコードを変更しました"); } catch (e) { fail(e); }
+  const secretKey = m.mode === "cloud" ? "password" : "current_passcode";
+  const secretLabel = m.mode === "cloud" ? "パスワード" : "今の登録用パスコード（PC の黒い画面に表示）";
+  $main.querySelector("#reissue")?.addEventListener("click", async () => {
+    const code = await askSecret("パスコードの再発行", secretLabel, "再発行する");
+    if (code === null) return;
+    try {
+      const r = await api("POST", "lan/passcode", { current_passcode: code });
+      await showOnce("新しい登録用パスコード", r.passcode, "新しく登録する端末で、このパスコードを入力してください。この画面を閉じると、もう表示しません（PC の黒い画面には表示されます）。");
+    } catch (e) { fail(e); }
+  });
+  $main.querySelector("#regToggle")?.addEventListener("click", async () => {
+    const enable = !m.registration_open;
+    let body = { enabled: enable };
+    if (enable) {
+      const code = await askSecret("新しい端末の登録を再開", secretLabel, "再開する");
+      if (code === null) return;
+      body.current_passcode = code;
+    } else if (!confirm("新しい端末の登録を止めます（登録済みの端末はそのまま使えます）。よろしいですか？")) return;
+    try { await api("POST", "lan/registration", body); toast(enable ? "新しい端末の登録を再開しました" : "新しい端末の登録を止めました"); route(); } catch (e) { fail(e); }
+  });
+  async function loadDevices() {
+    const box = $main.querySelector("#devList");
+    if (!box) return;
+    let list;
+    try { list = await api("GET", "devices"); } catch (e) { box.innerHTML = `<p class="r-again">${esc(e.message)}</p>`; return; }
+    const d = iso => iso ? `${fmtDate(iso.slice(0, 10), false)} ${iso.slice(11, 16)}` : "";
+    box.innerHTML = list.length ? `<div class="table-wrap"><table><thead><tr><th>端末</th><th>登録</th><th>最後に使った日時</th><th>期限</th><th></th></tr></thead><tbody>
+      ${list.map(x => `<tr><td>${esc(x.name)}${x.current ? ` <span class="tag accent">この端末</span>` : ""}</td>
+        <td>${x.legacy ? `<span class="sub">以前の版で登録</span>` : esc(d(x.created_at))}</td><td>${esc(d(x.last_used))}</td><td>${esc(d(x.expires_at))}</td>
+        <td><button class="btn small danger" data-rev="${esc(x.id)}" data-cur="${x.current ? 1 : 0}">解除</button></td></tr>`).join("")}</tbody></table></div>`
+      : `<p class="empty">登録済みの端末はありません</p>`;
+    box.querySelectorAll("[data-rev]").forEach(b => b.addEventListener("click", async () => {
+      const self = b.dataset.cur === "1";
+      if (!confirm(self ? "この端末の登録を解除します（ログアウトします）。よろしいですか？" : "この端末の登録を解除します。よろしいですか？")) return;
+      try { await api("DELETE", "devices/" + encodeURIComponent(b.dataset.rev)); if (self) { location.reload(); return; } toast("登録を解除しました"); loadDevices(); } catch (e) { fail(e); }
+    }));
+  }
+  loadDevices();
+  $main.querySelector("#revokeOthers")?.addEventListener("click", async () => {
+    const code = await askSecret("この端末以外をすべて解除", m.mode === "cloud" ? "パスワード" : secretLabel, "すべて解除する");
+    if (code === null) return;
+    try { const r = await api("POST", "devices/revoke-others", { [secretKey]: code }); toast(`${r.revoked}台の登録を解除しました`); loadDevices(); } catch (e) { fail(e); }
+  });
+  $main.querySelector("#logout")?.addEventListener("click", async () => {
+    if (!confirm("この端末からログアウトします。次に使うときはもう一度入力が必要です。よろしいですか？")) return;
+    try { await api("POST", "logout", {}); location.reload(); } catch (e) { fail(e); }
   });
   $main.querySelector("#sc")?.addEventListener("click", async () => {
     try { const r = await api("POST", "shortcut", {}); toast(`デスクトップにショートカットを${r.created.length}つ作りました`); } catch (e) { fail(e); }
@@ -1451,20 +1509,22 @@ async function pageData() {
   });
 }
 
-/* ---------- パスコード入力（iPad など PC 以外から開いたとき） ---------- */
+/* ---------- ログイン（LAN: 登録用パスコード／クラウド: パスワード） ---------- */
 let loginShown = false;
-function showLogin() {
+function showLogin(mode) {
   if (loginShown) return;
   loginShown = true;
   keyHandler = null;
   document.getElementById("tabs").style.visibility = "hidden";
   $main.innerHTML = "";
+  const cloud = mode === "cloud";
   $main.append(h(`<div class="panel login">
-    <h1>パスコードを入力</h1>
-    <p class="sub">PC の黒い画面、または PC で開いたアプリの「データ」画面に表示されている6桁の数字です。<br>
-      一度入力すれば、この端末では次回から入力不要です。</p>
-    <form id="lf" class="row" autocomplete="off">
-      <input type="text" id="pc" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="パスコード">
+    <h1>${cloud ? "パスワードを入力" : "登録用パスコードを入力"}</h1>
+    <p class="sub">${cloud ? "サーバーで設定したパスワードを入力してください。<br>一度入力すれば、この端末ではしばらく入力不要です（使わない日が続くと期限切れになります）。"
+      : "PC の黒い画面に表示されている6桁の数字です（この PC で開いた場合も必要です）。<br>一度入力すれば、この端末は登録され、次回から入力不要です。"}</p>
+    <form id="lf" class="row" autocomplete="${cloud ? "on" : "off"}">
+      ${cloud ? `<input type="password" id="pc" class="pw" autocomplete="current-password" minlength="12" aria-label="パスワード" required>`
+        : `<input type="text" id="pc" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="パスコード">`}
       <button class="btn primary big">入る</button></form>
     <p class="errors" id="lerr" style="padding:0"></p></div>`));
   const $pc = $main.querySelector("#pc");
@@ -1472,9 +1532,43 @@ function showLogin() {
   $main.querySelector("#lf").addEventListener("submit", async e => {
     e.preventDefault();
     try {
-      await api("POST", "login", { passcode: $pc.value });
+      await api("POST", "login", cloud ? { password: $pc.value } : { passcode: $pc.value });
       location.reload();
     } catch (err) { $main.querySelector("#lerr").textContent = err.message; $pc.select(); }
+  });
+}
+
+/* 確認のための入力（パスコード・パスワード）。キャンセルなら null */
+function askSecret(title, label, okLabel) {
+  return new Promise(resolve => {
+    const dlg = document.createElement("dialog");
+    dlg.className = "modal";
+    dlg.innerHTML = `<form method="dialog"><div class="mh"><b>${esc(title)}</b></div>
+      <div class="mb"><label class="field">${esc(label)}<input type="password" id="sec" autocomplete="off" required></label></div>
+      <div class="row" style="justify-content:flex-end;padding:0 16px 16px"><button class="btn" value="cancel" formnovalidate>キャンセル</button>
+        <button class="btn primary" value="ok">${esc(okLabel)}</button></div></form>`;
+    document.body.append(dlg);
+    let result = null;
+    const $sec = dlg.querySelector("#sec");
+    dlg.querySelector("form").addEventListener("submit", e => { if (e.submitter && e.submitter.value === "ok") result = $sec.value; });
+    $sec.addEventListener("keydown", e => {   // Enter は「キャンセル」ではなく確定にする
+      if (e.key === "Enter") { e.preventDefault(); if ($sec.value) { result = $sec.value; dlg.close(); } }
+    });
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(result); });
+    dlg.showModal();
+  });
+}
+/* 一度だけ表示する（新しいパスコードなど） */
+function showOnce(title, value, note) {
+  return new Promise(resolve => {
+    const dlg = document.createElement("dialog");
+    dlg.className = "modal";
+    dlg.innerHTML = `<form method="dialog"><div class="mh"><b>${esc(title)}</b></div>
+      <div class="mb"><div class="passcode" style="text-align:center;margin:8px 0">${esc(value)}</div><p class="sub">${esc(note)}</p></div>
+      <div class="row" style="justify-content:flex-end;padding:0 16px 16px"><button class="btn primary">閉じる</button></div></form>`;
+    document.body.append(dlg);
+    dlg.addEventListener("close", () => { dlg.remove(); resolve(); });
+    dlg.showModal();
   });
 }
 

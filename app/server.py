@@ -137,6 +137,8 @@ class Handler(BaseHTTPRequestHandler):
     port: int
     protocol_version = "HTTP/1.1"
     timeout = 60
+    server_version = "yakushi-flash"   # 応答ヘッダーに Python の版を出さない
+    sys_version = ""
 
     def log_message(self, fmt, *args):  # 静かにする（エラーだけ表示）
         pass
@@ -180,10 +182,14 @@ class Handler(BaseHTTPRequestHandler):
                 return v
         return None
 
+    _NO_SESSION = object()
+    _session_cache = _NO_SESSION
+
     def _session(self) -> dict | None:
+        """この要求のセッション。1つの接続で複数の要求が来る（keep-alive）ので、要求ごとに調べ直す。"""
         if self.app.auth is None:
             return None
-        if not hasattr(self, "_session_cache"):
+        if self._session_cache is self._NO_SESSION:
             self._session_cache = self.app.auth.find(self._cookie(self.app.cookie_name))
         return self._session_cache
 
@@ -227,6 +233,7 @@ class Handler(BaseHTTPRequestHandler):
         return data
 
     def _dispatch(self, method: str):
+        self._session_cache = self._NO_SESSION   # 前の要求の結果を使い回さない
         if not self._host_ok():
             self._json({"error": "許可されていないアクセスです"}, 403)
             return

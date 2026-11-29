@@ -163,15 +163,28 @@ class LanServerTest(unittest.TestCase):
         self.assertEqual(s, 429)
 
     def test_pc_sees_passcode_and_can_change(self):
-        cookie = self.login()
+        """PC（127.0.0.1）でも、登録していなければパスコードが必要（以前は不要だった。方針変更で書き換え）。
+        登録した PC はパスコードを再発行できる（確認のため今のパスコードが必要）。"""
+        ipad = self.login()
         self.Handler.remote = False
-        s, d, _ = self.call("GET", "/api/meta", host=f"127.0.0.1:{self.port}")
-        self.assertEqual((s, d["is_local"], d["passcode"]), (200, True, self.app.auth.passcode))
-        s, d, _ = self.call("POST", "/api/lan/passcode", {}, host=f"127.0.0.1:{self.port}")
-        self.assertEqual(s, 200)
+        pc_host = f"127.0.0.1:{self.port}"
+        s, d, _ = self.call("GET", "/api/meta", host=pc_host)
+        self.assertEqual((s, d.get("auth")), (401, True))          # 127.0.0.1 でも認証なしでは使えない
+        s, _, _ = self.call("POST", "/api/lan/passcode", {}, host=pc_host)
+        self.assertEqual(s, 401)
+        pc = self.login()
+        s, d, _ = self.call("GET", "/api/meta", cookie=pc, host=pc_host)
+        self.assertEqual((s, d["is_local"]), (200, True))
+        self.assertNotIn("passcode", d)                            # Web 画面にはパスコードを返さない
+        old = self.app.auth.passcode
+        s, d, _ = self.call("POST", "/api/lan/passcode", {"current_passcode": old}, cookie=pc, host=pc_host)
+        self.assertEqual((s, d["passcode"]), (200, self.app.auth.passcode))
         self.Handler.remote = True
-        s, _, _ = self.call("GET", "/api/meta", cookie=cookie)
-        self.assertEqual(s, 401)               # パスコード変更で入り直し
+        s, _, _ = self.call("GET", "/api/meta", cookie=ipad)
+        self.assertEqual(s, 200)               # 再発行しても登録済みの iPad はそのまま
+        if old != self.app.auth.passcode:
+            s, _, _ = self.call("POST", "/api/login", {"passcode": old})
+            self.assertEqual(s, 403)           # 古いパスコードでは新しく登録できない
 
 
 if __name__ == "__main__":

@@ -3,7 +3,12 @@
     python server.py               # 通常起動
     python server.py --no-browser  # ブラウザを開かない
     python server.py --port 8800   # ポートを指定
-    python server.py --lan         # iPad など同じ Wi-Fi の機器からも使う（パスコード必須）
+    python server.py --lan         # iPad など同じ Wi-Fi の機器からも使う（PC からも含めパスコード必須）
+    python server.py --mode cloud  # Tailscale の HTTPS の後ろで使う（パスワード必須。運用手順書.md）
+    python server.py --set-password            # クラウドモードのパスワードを設定・変更する
+    python server.py --lan --devices           # 登録済みの端末の一覧（--revoke-devices で全解除）
+    python server.py --lan --reset-passcode    # 登録用パスコードを再発行する（登録済みの端末はそのまま）
+    python server.py --lan --registration off  # 新しい端末の登録を止める（on で再開）
     python server.py --create-shortcut  # デスクトップにショートカットを作る（Windows）
     python server.py --list-backups     # バックアップの一覧
     python server.py --verify-backup F  # バックアップ F を検査する
@@ -22,7 +27,6 @@ import threading
 import traceback
 import urllib.request
 import webbrowser
-from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -30,7 +34,7 @@ from urllib.parse import parse_qs, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from flashcards import APP_ID, VERSION, cloze, config, db, gen, io_json, lan, past, shortcut, srs, stats, storage, timeutil  # noqa: E402
-from flashcards import applog, backup_cli  # noqa: E402
+from flashcards import admin_cli, applog, auth, backup_cli, websec  # noqa: E402
 from flashcards.applog import logger  # noqa: E402
 from flashcards.bulk import parse_bulk  # noqa: E402
 from flashcards.subjects import SUBJECTS  # noqa: E402
@@ -39,19 +43,28 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 DEFAULT_PORT = 8765
 MAX_BODY = 200 * 1024 * 1024
 CSRF_HEADER = "X-Yakushi-Flash"
+CLOUD_COOKIE = "__Host-yf_session"
 
 
 class App:
     """サーバー全体で共有する状態。SQLite へのアクセスはロックで1本化する。"""
 
-    def __init__(self, db_file: Path, lan_mode: bool = False, cfg: config.Config | None = None):
+    def __init__(self, db_file: Path, lan_mode: bool = False, cfg: config.Config | None = None,
+                 mode: str | None = None):
         self.db_file = db_file
         self.cfg = cfg or config.Config()
+        self.mode = mode or ("lan" if lan_mode else "local")
+        if self.mode not in config.MODES:
+            raise ValueError(f"運用モードが正しくありません: {self.mode}")
         self.conn = db.connect(db_file, threadsafe=True)
         self.lock = threading.Lock()
         self.store = db.Store(self.conn)
-        self.lan = lan_mode
-        self.auth = lan.LanAuth(db_file.parent / lan.SETTINGS_NAME) if lan_mode else None
+        self.lan = self.mode == "lan"
+        self.auth = make_auth(self.mode, db_file.parent, self.cfg)
+
+    @property
+    def cookie_name(self) -> str:
+        return CLOUD_COOKIE if self.mode == "cloud" else lan.COOKIE_NAME
 
     @property
     def backups(self) -> Path:
@@ -66,6 +79,19 @@ class App:
             logger.error("自動バックアップに失敗しました: %s", e)
             print(f"  ※ 自動バックアップに失敗しました: {e}")
             return None
+
+
+def make_auth(mode: str, data: Path, cfg: config.Config):
+    """運用モードに応じた認証（local は認証なし = None）。"""
+    if mode == "lan":
+        return lan.LanAuth(data / lan.SETTINGS_NAME, policy=cfg.login, session_days=cfg.lan_session_days)
+    if mode == "cloud":
+        return auth.CloudAuth(data / CLOUD_AUTH_NAME, policy=cfg.login, idle_days=cfg.cloud_session_idle_days,
+                              max_days=cfg.cloud_session_max_days)
+    return None
+
+
+CLOUD_AUTH_NAME = "cloud_auth.json"
 
 
 class BackupScheduler(threading.Thread):
@@ -117,14 +143,35 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---- 共通 ----
     def _host_ok(self) -> bool:
-        return lan.host_allowed(self.headers.get("Host") or "", self.port, self.app.lan)
+        return websec.mode_host_allowed(self.app.mode, self.headers.get("Host") or "", self.port,
+                                        self.app.cfg.allowed_hosts)
 
     def _client_ip(self) -> str:
         return self.client_address[0]
 
+    def _client_key(self) -> str:
+        """ログイン試行の制限に使う接続元（認証の可否には使わない）。"""
+        return websec.client_ip(self._client_ip(), self.headers, self.app.cfg.trusted_proxies,
+                                self.app.mode == "cloud")
+
     def _is_local(self) -> bool:
-        """この PC 自身からのアクセスか（PC からはパスコード不要）。"""
+        """この PC 自身からのアクセスか（ショートカットの作成など PC だけの操作の判定。認証の省略には使わない）。"""
         return lan.is_loopback(self._client_ip())
+
+    def _transport_problem(self) -> str | None:
+        """運用モードに合わない経路の要求なら理由を返す。"""
+        mode = self.app.mode
+        if mode == "cloud":
+            if self.headers.get(websec.FUNNEL_HEADER) is not None:
+                return "インターネットへの公開（Tailscale Funnel）経由では使えません"
+            return None
+        if websec.forwarded(self.headers):
+            return "中継（プロキシ・Tailscale など）経由のアクセスは、このモードでは使えません"
+        if mode == "local":
+            bound = self.server.server_address[0] if getattr(self, "server", None) else ""
+            if not (websec.is_loopback_addr(bound) and websec.is_loopback_addr(self._client_ip())):
+                return "PC 専用モードは、この PC からだけ使えます"
+        return None
 
     def _cookie(self, name: str) -> str | None:
         for part in (self.headers.get("Cookie") or "").split(";"):
@@ -133,10 +180,19 @@ class Handler(BaseHTTPRequestHandler):
                 return v
         return None
 
+    def _session(self) -> dict | None:
+        if self.app.auth is None:
+            return None
+        if not hasattr(self, "_session_cache"):
+            self._session_cache = self.app.auth.find(self._cookie(self.app.cookie_name))
+        return self._session_cache
+
     def _authorized(self) -> bool:
-        if self._is_local():
-            return True
-        return bool(self.app.auth and self.app.auth.check(self._cookie(lan.COOKIE_NAME)))
+        """PC 専用モード（127.0.0.1 だけで待ち受け、中継なし。_transport_problem で確認済み）だけ認証なし。
+        LAN・クラウドは接続元に関係なく（127.0.0.1 からでも）登録済みの端末のセッションが必要。"""
+        if self.app.mode == "local":
+            return self._transport_problem() is None
+        return self._session() is not None
 
     def _send(self, status: int, body: bytes, ctype: str, extra: dict | None = None):
         extra = dict(extra or {})
@@ -145,6 +201,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", extra.pop("Cache-Control", "no-store"))
         self.send_header("X-Content-Type-Options", "nosniff")
+        for k, v in websec.security_headers(self.app.mode).items():
+            self.send_header(k, v)
         for k, v in extra.items():
             self.send_header(k, v)
         self.end_headers()
@@ -172,16 +230,23 @@ class Handler(BaseHTTPRequestHandler):
         if not self._host_ok():
             self._json({"error": "許可されていないアクセスです"}, 403)
             return
+        problem = self._transport_problem()
+        if problem:
+            logger.warning("受け付けなかった要求（%s）: 接続元=%s", problem, self._client_ip())
+            self._json({"error": problem}, 403)
+            return
         url = urlparse(self.path)
         path = url.path
         query = {k: v[-1] for k, v in parse_qs(url.query).items()}
         try:
             if path.startswith("/api/"):
-                if method != "GET" and self.headers.get(CSRF_HEADER) != "1":
+                if method != "GET" and (self.headers.get(CSRF_HEADER) != "1" or not websec.same_origin(
+                        self.headers, "https" if self.app.mode == "cloud" else "http")):
                     raise ApiError(403, "許可されていないアクセスです")
                 name = path[len("/api/"):].strip("/")
                 if name not in ("ping", "login") and not self._authorized():
-                    return self._json({"error": "パスコードを入力してください", "auth": True}, 401)
+                    msg = "パスワードを入力してください" if self.app.mode == "cloud" else "パスコードを入力してください"
+                    return self._json({"error": msg, "auth": True, "mode": self.app.mode}, 401)
                 body = self._body() if method in ("POST", "PUT") else {}
                 with self.app.lock:
                     self._api(method, path[len("/api/"):].strip("/").split("/"), query, body)
@@ -197,9 +262,10 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"error": str(e)}, 400)
         except storage.BackupError as e:
             self._json({"error": str(e)}, 500)
-        except Exception as e:  # 想定外
+        except Exception:  # 想定外（詳しい内容は画面に返さず、黒い画面とログにだけ出す）
             traceback.print_exc()
-            self._json({"error": f"内部エラー: {e}"}, 500)
+            logger.exception("想定外のエラー: %s %s", method, urlparse(self.path).path)
+            self._json({"error": "内部エラーが起きました（詳しくは PC の黒い画面かログを確認してください）"}, 500)
 
     def do_GET(self):
         self._dispatch("GET")
@@ -236,7 +302,7 @@ class Handler(BaseHTTPRequestHandler):
         route = (method, parts[0] if parts else "")
 
         if route == ("GET", "ping"):
-            return self._json({"app": APP_ID, "version": VERSION, "lan": app.lan})
+            return self._json({"app": APP_ID, "version": VERSION, "lan": app.lan, "mode": app.mode})
 
         if route == ("POST", "login"):
             return self._login(body)
@@ -254,16 +320,20 @@ class Handler(BaseHTTPRequestHandler):
                 "gen_reasons": gen.REASONS, "gen_kinds": gen.KIND_LABELS, "gen_tag": gen.GEN_TAG,
                 "gen_daily_limit": gen.DAILY_LIMIT, "gen_pending_limit": gen.PENDING_LIMIT,
                 "hint_fade_days": cloze.HINT_FADE_DAYS, "overload_holes": gen.MAX_HOLES + 1,
+                "mode": app.mode, "backup_policy": vars(app.cfg.backup),
             }
-            if app.lan and self._is_local():
-                meta["passcode"] = app.auth.passcode
+            if app.lan:   # パスコードそのものは Web 画面に返さない（PC の黒い画面にだけ表示）
                 meta["lan_urls"] = [f"http://{ip}:{self.port}/" for ip in lan.local_ips()]
+                meta["registration_open"] = app.auth.registration_open
+            if app.auth is not None:
+                meta["session"] = {"name": self._session()["name"]} if self._session() else None
             return self._json(meta)
 
-        if route == ("POST", "lan") and parts[1:] == ["passcode"]:
-            if not (app.lan and self._is_local()):
-                raise ApiError(403, "パスコードの変更は PC からだけできます")
-            return self._json({"passcode": app.auth.change_passcode()})
+        if parts[0] == "lan" and method == "POST":
+            return self._lan_admin(parts[1:], body)
+
+        if parts[0] in ("devices", "logout"):
+            return self._devices(method, parts, body)
 
         if route == ("GET", "dashboard"):
             d = stats.dashboard(conn, st.today())
@@ -349,7 +419,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(weak_with_plain(stats.weak(conn, st.today(), days, min_again)))
 
         if route == ("POST", "shortcut"):
-            if not self._is_local():
+            if not self._is_local() or app.mode == "cloud":
                 raise ApiError(403, "ショートカットは PC からだけ作れます")
             try:
                 return self._json({"created": shortcut.create_desktop_shortcuts()})
@@ -379,21 +449,85 @@ class Handler(BaseHTTPRequestHandler):
         raise ApiError(404, "見つかりません")
 
     def _login(self, body: dict):
-        auth = self.app.auth
-        if auth is None:
-            raise ApiError(400, "iPad から使うモードで起動していません")
-        client = self._client_ip()
-        wait = auth.locked_for(client)
+        a = self.app.auth
+        if a is None:
+            raise ApiError(400, "PC 専用モードではログインは不要です")
+        client = self._client_key()
+        wait = a.locked_for(client)
         if wait:
+            logger.warning("ログインを受け付けませんでした（試行の制限中）: 接続元=%s", client)
             raise ApiError(429, f"間違いが続いたため、あと{(wait + 59) // 60}分ほど待ってから入力してください")
-        token = auth.login(client, str(body.get("passcode", "")))
+        if self.app.lan and not a.registration_open:
+            raise ApiError(403, "新しい端末の登録は停止中です。PC の「データ」画面か、黒い画面のコマンドで再開してください")
+        secret = str(body.get("password" if self.app.mode == "cloud" else "passcode") or "")
+        name = str(body.get("device_name") or "").strip()[:40] or auth.device_label(self.headers.get("User-Agent", ""))
+        token = a.login(client, secret, name)
         if token is None:
-            if auth.locked_for(client):
-                raise ApiError(429, f"間違いが続いたため、{lan.LOCK_SECONDS // 60}分ほど待ってから入力してください")
-            raise ApiError(403, "パスコードが違います")
-        cookie = (f"{lan.COOKIE_NAME}={token}; Max-Age={lan.COOKIE_MAX_AGE}; Path=/; "
-                  "HttpOnly; SameSite=Strict")
-        return self._json({"ok": True}, 200, {"Set-Cookie": cookie})
+            logger.warning("ログインに失敗しました: 接続元=%s モード=%s", client, self.app.mode)
+            if a.locked_for(client):
+                raise ApiError(429, f"間違いが続いたため、{int(a.policy.lock_minutes)}分ほど待ってから入力してください")
+            raise ApiError(403, "パスワードが違います" if self.app.mode == "cloud" else "パスコードが違います")
+        logger.info("ログインしました: 端末=%s 接続元=%s モード=%s", name, client, self.app.mode)
+        return self._json({"ok": True}, 200, {"Set-Cookie": self._cookie_header(token)})
+
+    def _cookie_header(self, token: str, max_age: int | None = None) -> str:
+        if self.app.mode == "cloud":
+            age = int(self.app.cfg.cloud_session_idle_days * 86400) if max_age is None else max_age
+            return f"{CLOUD_COOKIE}={token}; Max-Age={age}; Path=/; Secure; HttpOnly; SameSite=Strict"
+        age = lan.COOKIE_MAX_AGE if max_age is None else max_age
+        return f"{lan.COOKIE_NAME}={token}; Max-Age={age}; Path=/; HttpOnly; SameSite=Strict"
+
+    def _require_secret(self, body: dict) -> None:
+        """設定の変更の前の再確認（パスコード・パスワードをもう一度入れてもらう）。"""
+        key = "password" if self.app.mode == "cloud" else "current_passcode"
+        if not self.app.auth.confirm_secret(self._client_key(), str(body.get(key) or "")):
+            logger.warning("設定の変更で確認に失敗しました: 接続元=%s", self._client_key())
+            raise ApiError(403, "確認のためのパスワードが違います" if self.app.mode == "cloud"
+                           else "確認のためのパスコードが違います（PC の黒い画面に表示されています）")
+
+    def _lan_admin(self, rest: list[str], body: dict):
+        a = self.app.auth
+        if not self.app.lan:
+            raise ApiError(400, "iPad から使うモード（start_ipad.bat）で起動していません")
+        if rest == ["passcode"]:              # 再発行（登録済みの端末はそのまま）
+            self._require_secret(body)
+            code = a.reissue_passcode()
+            logger.info("登録用パスコードを再発行しました（端末=%s）", self._session()["name"])
+            print("  登録用パスコードを再発行しました。新しいパスコード:", code)
+            return self._json({"passcode": code})
+        if rest == ["registration"]:
+            enabled = bool(body.get("enabled"))
+            if enabled:                        # 再開するときだけ確認する（止めるのはいつでもできる）
+                self._require_secret(body)
+            a.set_registration(enabled)
+            logger.info("新しい端末の登録を%sしました", "再開" if enabled else "停止")
+            return self._json({"registration_open": a.registration_open})
+        raise ApiError(404, "見つかりません")
+
+    def _devices(self, method: str, parts: list[str], body: dict):
+        a = self.app.auth
+        if a is None:
+            raise ApiError(400, "PC 専用モードでは端末の登録はありません")
+        cur = self._session()
+        clear = {"Set-Cookie": self._cookie_header("", 0)}
+        if parts == ["logout"] and method == "POST":
+            a.revoke(cur["id"])
+            logger.info("ログアウトしました: 端末=%s", cur["name"])
+            return self._json({"ok": True}, 200, clear)
+        if parts == ["devices"] and method == "GET":
+            return self._json(a.list_sessions(self._cookie(self.app.cookie_name)))
+        if parts == ["devices", "revoke-others"] and method == "POST":
+            self._require_secret(body)
+            n = a.revoke_others(cur["id"])
+            logger.info("この端末以外の %d 台の登録を解除しました（端末=%s）", n, cur["name"])
+            return self._json({"revoked": n})
+        if len(parts) == 2 and method == "DELETE":
+            if not a.revoke(parts[1]):
+                raise ApiError(404, "その端末は見つかりません（すでに解除されています）")
+            logger.info("端末の登録を解除しました: id=%s（操作した端末=%s）", parts[1], cur["name"])
+            return self._json({"revoked": parts[1], "self": parts[1] == cur["id"]},
+                              200, clear if parts[1] == cur["id"] else None)
+        raise ApiError(404, "見つかりません")
 
     def _generated(self, method: str, rest: list[str], q: dict, body: dict):
         st, conn = self.app.store, self.app.conn
@@ -503,23 +637,50 @@ def running_instance(port: int) -> dict | None:
         return None
 
 
+BIND = {"local": "127.0.0.1", "lan": "0.0.0.0", "cloud": "127.0.0.1"}   # 待ち受けアドレスはモードで固定
+MODE_LABEL = {"local": "PC 専用モード（start.bat）", "lan": "iPad から使うモード（start_ipad.bat）",
+              "cloud": "クラウドモード（--mode cloud）"}
+
+
+def _busy_port(port: int) -> int | None:
+    for p in range(port, port + 20):
+        if running_instance(p):
+            return p
+    return None
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="薬剤師国試 フラッシュカード")
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--no-browser", action="store_true")
-    ap.add_argument("--lan", action="store_true", help="同じ Wi-Fi の機器（iPad など）からも使う")
+    ap.add_argument("--mode", choices=config.MODES, help="local（PC 専用）/ lan（iPad から使う）/ cloud（Tailscale）")
+    ap.add_argument("--lan", action="store_true", help="同じ Wi-Fi の機器（iPad など）からも使う（--mode lan と同じ）")
+    ap.add_argument("--allowed-host", action="append", default=[], metavar="NAME",
+                    help="クラウドモードで受け付けるホスト名（例: yakushi.xxxx.ts.net）。config.json でも指定できる")
     ap.add_argument("--create-shortcut", action="store_true", help="デスクトップにショートカットを作って終了")
     ap.add_argument("--list-backups", action="store_true", help="バックアップの一覧を表示して終了")
     ap.add_argument("--verify-backup", metavar="FILE", help="バックアップ（またはデータファイル）を検査して終了")
     ap.add_argument("--backup-now", action="store_true", help="今すぐバックアップを作って終了")
     ap.add_argument("--restore", nargs="?", const="", metavar="FILE",
                     help="バックアップから復元して終了（確認あり。FILE を省くと一覧から選ぶ）")
+    ap.add_argument("--set-password", action="store_true", help="クラウドモードのパスワードを設定・変更して終了")
+    ap.add_argument("--devices", action="store_true", help="登録済みの端末の一覧（--lan か --mode cloud と一緒に）")
+    ap.add_argument("--revoke-devices", action="store_true", help="登録済みの端末をすべて解除（確認あり）")
+    ap.add_argument("--reset-passcode", action="store_true", help="LAN の登録用パスコードを再発行（端末はそのまま）")
+    ap.add_argument("--registration", choices=("on", "off"), help="LAN で新しい端末の登録を受け付けるか")
     args = ap.parse_args(argv)
+    if args.lan and args.mode not in (None, "lan"):
+        print("--lan と --mode は一緒に使えません")
+        return 1
+    mode = "lan" if args.lan else (args.mode or "local")
+    if args.set_password:
+        mode = "cloud"
 
     data = storage.data_dir()
     applog.setup(data)
     try:
         cfg = config.load(data)
+        cfg.allowed_hosts = cfg.allowed_hosts + [config.normalize_host(h) for h in args.allowed_host]
     except ValueError as e:
         print(e)
         return 1
@@ -533,11 +694,34 @@ def main(argv=None) -> int:
     if args.backup_now:
         return backup_cli.backup_now(db_file, bdir)
     if args.restore is not None:
-        busy = [p for p in range(args.port, args.port + 20) if running_instance(p)]
+        busy = _busy_port(args.port)
         if busy:
-            print(f"アプリが起動中です（ポート {busy[0]}）。黒い画面を閉じてアプリを終了してから、もう一度実行してください。")
+            print(f"アプリが起動中です（ポート {busy}）。黒い画面を閉じてアプリを終了してから、もう一度実行してください。")
             return 1
         return backup_cli.restore(db_file, bdir, args.restore)
+
+    admin = args.set_password or args.devices or args.revoke_devices or args.reset_passcode or args.registration
+    if admin:
+        if mode == "local":
+            print("PC 専用モードには端末の登録がありません。--lan（iPad から使うモード）か --mode cloud を付けてください。")
+            return 1
+        if (args.reset_passcode or args.registration) and mode != "lan":
+            print("--reset-passcode と --registration は --lan と一緒に使います。")
+            return 1
+        busy = _busy_port(args.port)
+        if busy:
+            print(f"アプリが起動中です（ポート {busy}）。設定を確実に反映するため、黒い画面を閉じてから実行してください。")
+            return 1
+        a = make_auth(mode, data, cfg)
+        if args.set_password:
+            return admin_cli.set_password(a)
+        if args.reset_passcode:
+            return admin_cli.reset_passcode(a)
+        if args.registration:
+            return admin_cli.registration(a, args.registration)
+        if args.revoke_devices:
+            return admin_cli.revoke_devices(a)
+        return admin_cli.devices(a)
 
     if args.create_shortcut:
         try:
@@ -553,14 +737,28 @@ def main(argv=None) -> int:
 
     running = running_instance(args.port)
     if running:
-        if args.lan and not running.get("lan"):
-            print("PC 専用モード（start.bat）ですでに起動しています。")
-            print("iPad から使うには、いま開いている黒い画面を閉じてから start_ipad.bat を起動してください。")
+        running_mode = running.get("mode") or ("lan" if running.get("lan") else "local")
+        if running_mode != mode:
+            print(f"{MODE_LABEL.get(running_mode, running_mode)}ですでに起動しています。")
+            print(f"{MODE_LABEL[mode]}で使うには、いま開いている黒い画面を閉じてから起動し直してください。")
             return 1
-        print("すでに起動しています。ブラウザで開きます。")
-        if not args.no_browser:
+        print("すでに起動しています。" + ("ブラウザで開きます。" if mode != "cloud" else ""))
+        if not args.no_browser and mode != "cloud":
             webbrowser.open(f"http://127.0.0.1:{args.port}/")
         return 0
+
+    if mode == "cloud":
+        problems = []
+        if not auth.CloudAuth(data / CLOUD_AUTH_NAME).has_password:
+            problems.append("パスワードが設定されていません。先に  python server.py --set-password  を実行してください。")
+        if not cfg.allowed_hosts:
+            problems.append("受け付けるホスト名がありません。--allowed-host（例: yakushi.xxxx.ts.net）か config.json の"
+                            " cloud.allowed_hosts で指定してください。")
+        if problems:
+            print("クラウドモードで起動できません:")
+            for msg in problems:
+                print("  - " + msg)
+            return 1
 
     marker = storage.backup_marker(db_file)
     if marker is not None:
@@ -569,48 +767,66 @@ def main(argv=None) -> int:
         print("バックアップから戻すときは restore.bat（python server.py --restore）を使ってください。")
         logger.error("バックアップの印が付いたファイルを通常の DB として開こうとしたため起動を中止しました: %s", db_file)
         return 1
-    app = App(db_file, lan_mode=args.lan, cfg=cfg)
+    app = App(db_file, cfg=cfg, mode=mode)
     auto = (app.scheduled_backup() or {}).get("created")
     app.store.cleanup_images()
 
     server = None
     port = args.port
-    for port in range(args.port, args.port + 20):
+    ports = [args.port] if mode == "cloud" else range(args.port, args.port + 20)   # クラウドは中継先が決まっているので固定
+    for port in ports:
         try:
-            server = ThreadingHTTPServer(("0.0.0.0" if args.lan else "127.0.0.1", port), Handler)
+            server = ThreadingHTTPServer((BIND[mode], port), Handler)
             break
         except OSError:
             continue
     if server is None:
-        print("使えるポートが見つかりませんでした。")
+        print(f"ポート {args.port} が使えませんでした。" if mode == "cloud" else "使えるポートが見つかりませんでした。")
+        app.conn.close()
         return 1
     server.daemon_threads = True
     Handler.app = app
     Handler.port = port
 
     url = f"http://127.0.0.1:{port}/"
+    logger.info("起動しました: モード=%s 待ち受け=%s:%d %s", mode, BIND[mode], port, timeutil.describe())
     print("=" * 60)
-    print(" 薬剤師国試 フラッシュカード")
-    print(f"  画面        : {url}")
+    print(" 薬剤師国試 フラッシュカード　―　" + MODE_LABEL[mode])
+    if mode != "cloud":
+        print(f"  画面        : {url}")
     print(f"  データファイル: {db_file}")
     print(f"  バックアップ  : {app.backups}")
     if auto:
         print(f"  自動バックアップ: {auto.name}")
-    if args.lan:
+    if not timeutil.os_is_jst():
+        print(f"  ※ この PC の時刻帯は日本時間ではありませんが、学習日は日本時間で判定します（{timeutil.describe()}）")
+    if mode == "lan":
         ips = lan.local_ips()
         print("-" * 60)
-        print(" iPad から使うモード（同じ Wi-Fi の機器から開けます）")
+        print(" iPad から使うモード（同じ Wi-Fi の機器から開けます。この PC で開くときもパスコードが必要です）")
         if ips:
             for ip in ips:
                 print(f"  iPad の Safari で開くアドレス: http://{ip}:{port}/")
         else:
             print("  この PC のアドレスが見つかりませんでした。Wi-Fi につながっているか確認してください。")
-        print(f"  パスコード: {app.auth.passcode}")
+        n = len(app.auth.list_sessions())
+        if app.auth.registration_open:
+            print(f"  登録用パスコード: {app.auth.passcode}　（登録済みの端末: {n} 台。登録済みなら入力不要）")
+        else:
+            print(f"  新しい端末の登録は停止中です（登録済みの端末: {n} 台）。再開は「データ」画面か --registration on")
         print("  ※初回は Windows のファイアウォールの確認が出ます。「プライベート ネットワーク」に")
         print("    チェックを入れて「アクセスを許可する」を押してください。")
+    if mode == "cloud":
+        print("-" * 60)
+        print(f"  待ち受け    : 127.0.0.1:{port}（この機械の中だけ。外からは Tailscale の HTTPS 経由で開きます）")
+        for h in cfg.allowed_hosts:
+            print(f"  開くアドレス: https://{h}/")
+        print(f"  Tailscale の設定例: tailscale serve --bg {port}")
+        print("  ※ tailscale funnel（インターネットへの公開）は使わないでください。")
+        print(f"  登録済みの端末: {len(app.auth.list_sessions())} 台")
     print("  終了するには、この黒い画面を閉じるか Ctrl+C を押してください。")
     print("=" * 60)
-    if not args.no_browser:
+    if not args.no_browser and mode != "cloud":
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     scheduler = BackupScheduler(app)
     scheduler.start()
@@ -623,6 +839,7 @@ def main(argv=None) -> int:
         server.server_close()
         with app.lock:
             app.conn.close()
+        logger.info("終了しました")
     return 0
 
 

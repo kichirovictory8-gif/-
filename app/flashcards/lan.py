@@ -1,106 +1,111 @@
-"""iPad など同じ Wi-Fi の機器から使うための仕組み（パスコード・ログイン・接続先の判定）。
+"""iPad など同じ Wi-Fi の機器から使うための仕組み（パスコード・端末の登録・接続先の判定）。
 
-- パスコード（6桁）は初回に自動で作り、データフォルダの settings.json に保存する
-- iPad でパスコードを入れるとログイン用の合言葉（トークン）を発行し、Cookie で覚えさせる
+- 登録用のパスコード（6桁）は初回に自動で作り、データフォルダの settings.json に保存する
+  （PC の黒い画面に表示するため、パスコードだけは元の値で保存する。Web 画面には表示しない）
+- パスコードを入れた端末を「登録済みの端末」として、ログイン用の合言葉（トークン）を発行し Cookie で覚えさせる
   （settings.json にはトークンそのものではなくハッシュ値だけを保存する）
-- パスコードを変更すると、それまでに覚えさせた機器はすべて入り直しになる
-- 間違いが続いた接続元は、しばらく受け付けない
+- PC（127.0.0.1）から開いた場合も同じく、登録していなければパスコードの入力が必要
+- 登録済みの端末は1台ずつ解除できる。新しい端末の登録を止めることもできる
+- 間違いが続いた接続元（と、全体で間違いが多すぎるとき）は、しばらく受け付けない。記録は再起動しても残る
+
+以前の版との互換
+    以前の版の settings.json（lan_passcode と lan_tokens だけ）を読み込むと、登録済みの端末を
+    「以前に登録した端末」として引き継ぐ（再入力は不要）。lan_tokens も更新し続けるので、
+    以前の版に戻しても、そのとき登録済みの端末はそのまま使える。
 """
 from __future__ import annotations
 
-import hashlib
 import hmac
 import ipaddress
-import json
 import secrets
 import socket
-import threading
 import time
 from pathlib import Path
+
+from .auth import TokenAuth
+from .config import LoginPolicy
 
 SETTINGS_NAME = "settings.json"
 COOKIE_NAME = "yf_token"
 COOKIE_MAX_AGE = 400 * 24 * 3600   # ブラウザが許す最長（約400日）
 MAX_FAILURES = 5
 LOCK_SECONDS = 10 * 60
+LEGACY_NAME = "以前に登録した端末"
 
 
 def _hash(token: str) -> str:
-    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+    from .auth import token_hash
+    return token_hash(token)
 
 
 def new_passcode() -> str:
     return f"{secrets.randbelow(10**6):06d}"
 
 
-class LanAuth:
-    def __init__(self, settings_path: Path, clock=time.monotonic):
-        self.path = settings_path
-        self.clock = clock
-        self.lock = threading.Lock()
-        self.failures: dict[str, list[float]] = {}
-        self.settings = self._load()
+class LanAuth(TokenAuth):
+    prefix = "lan"
+
+    def __init__(self, settings_path: Path, clock=time.time, policy: LoginPolicy | None = None,
+                 session_days: float = 400, wall=None):
+        self.idle_days = session_days
+        super().__init__(settings_path, clock, policy, wall)
+        changed = False
         if not self.settings.get("lan_passcode"):
             self.settings["lan_passcode"] = new_passcode()
             self.settings["lan_tokens"] = []
+            changed = True
+        known = {s["hash"] for s in self.sessions}
+        now = self.wall()
+        for h in self.settings.get("lan_tokens", []):   # 以前の版で登録した端末を引き継ぐ
+            if isinstance(h, str) and h not in known:
+                self.sessions.append({"id": secrets.token_hex(8), "hash": h, "name": LEGACY_NAME,
+                                      "created": now, "last_used": now, "max": None, "legacy": True})
+                known.add(h)
+                changed = True
+        if changed:
             self._save()
 
-    # ---- 保存 ----
-    def _load(self) -> dict:
-        try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-            return data if isinstance(data, dict) else {}
-        except (OSError, ValueError):
-            return {}
-
-    def _save(self) -> None:
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.settings, ensure_ascii=False, indent=1), encoding="utf-8")
-        tmp.replace(self.path)
+    def _before_save(self) -> None:
+        self.settings["lan_tokens"] = [s["hash"] for s in self.sessions]
 
     # ---- パスコード ----
     @property
     def passcode(self) -> str:
         return self.settings["lan_passcode"]
 
+    def verify(self, secret: str) -> bool:
+        return hmac.compare_digest(str(secret).strip(), self.passcode)
+
     def change_passcode(self) -> str:
+        """パスコードを変え、登録済みの端末をすべて解除する（以前からの動作）。"""
         with self.lock:
             self.settings["lan_passcode"] = new_passcode()
-            self.settings["lan_tokens"] = []
+            self.sessions.clear()
             self._save()
             return self.passcode
 
-    # ---- ログイン ----
-    def locked_for(self, client: str) -> int:
-        """この接続元があと何秒受け付けないか（0 なら受け付ける）。"""
-        now = self.clock()
-        recent = [t for t in self.failures.get(client, []) if now - t < LOCK_SECONDS]
-        self.failures[client] = recent
-        if len(recent) >= MAX_FAILURES:
-            return int(LOCK_SECONDS - (now - recent[-MAX_FAILURES])) + 1
-        return 0
-
-    def login(self, client: str, passcode: str) -> str | None:
-        """正しければ新しいトークンを返す。間違い・受付停止中なら None。"""
+    def reissue_passcode(self) -> str:
+        """パスコードだけを変える（登録済みの端末はそのまま。新しく登録するときは新しいパスコードが必要）。"""
         with self.lock:
-            if self.locked_for(client):
-                return None
-            if not hmac.compare_digest(str(passcode).strip(), self.passcode):
-                self.failures.setdefault(client, []).append(self.clock())
-                return None
-            self.failures.pop(client, None)
-            token = secrets.token_urlsafe(32)
-            tokens = self.settings.setdefault("lan_tokens", [])
-            tokens.append(_hash(token))
-            del tokens[:-50]   # 古いものから捨てる（最大50台分）
+            self.settings["lan_passcode"] = new_passcode()
             self._save()
-            return token
+            return self.passcode
 
-    def check(self, token: str | None) -> bool:
-        if not token:
-            return False
-        h = _hash(token)
-        return any(hmac.compare_digest(h, t) for t in self.settings.get("lan_tokens", []))
+    # ---- 新しい端末の登録の受付 ----
+    @property
+    def registration_open(self) -> bool:
+        return self.settings.get("lan_registration", True) is not False
+
+    def set_registration(self, enabled: bool) -> None:
+        with self.lock:
+            self.settings["lan_registration"] = bool(enabled)
+            self._save()
+
+    def login(self, client: str, passcode: str, name: str = "") -> str | None:
+        """正しければ新しいトークンを返す。間違い・受付停止中・登録停止中なら None。"""
+        if not self.registration_open:
+            return None
+        return super().login(client, passcode, name)
 
 
 def is_loopback(client_ip: str) -> bool:

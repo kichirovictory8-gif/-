@@ -3218,27 +3218,161 @@ async function viewPrint(id) {
 
 function viewHelp() {
   $app.onclick = null;
-  const ex = (s, chem = true) => `<span class="sheet" style="display:inline;box-shadow:none;background:none;padding:0;width:auto">${inlineFmt(s, { mode: 'preview', chem })}</span>`;
-  $app.innerHTML = `<h2>書き方のヘルプ</h2>
-  <div class="card"><h3 style="margin-top:0">文字の書式</h3><table class="help-table"><tr><th>書き方</th><th>印刷</th><th>意味</th></tr>
-    ${[['[[サンプル数]]', '毎回変わる欄（可変欄）。入力画面で黄色の欄になる。空欄のまま印刷すると灰色の手書き欄'],
-       ['[[]]', 'ラベルなしの空の可変欄。編集欄で文字を選ばずに「可変欄」ボタン（Ctrl+Alt+V）を押すと入る'], ['[[=5.6]]', '既定値つきの可変欄（ラベルなし）。文字を選んで「可変欄（選んだ文字を既定値に）」ボタン（Ctrl+Alt+D）を押すと入る'], ['［［温度］］', '日本語入力のまま全角で打ってもよい（[[温度]] に自動で直る。「［［」と打つと [[]] になり、カーソルが中に入る）'], ['[[温度=37]]℃', '既定値つきの可変欄（ラベルあり）'],
-       ['**Buffer P1**', '太字'], ['==37℃==', '強調（黄色の蛍光ペン）'], ['!!無菌操作!!', '注意（赤字）'], ['__50mLファルコン__', '下線'], ['||PCR||', '枠囲み'],
-       ['Orc2(1-236)', '自動：タンパク質名の直後の残基範囲は上付き'], ['His12, His6-Orc2', '自動：タグの個数は下付き'],
-       ['MgCl2, (NH4)2SO4, H2O', '自動：化学式の数字は下付き（記録画面のチェックで切り替え）'],
-       ['Mg^{2+}', '手動の上付き'], ['K_{d}', '手動の下付き']].map(([s, m]) => `<tr><td><code>${esc(s)}</code></td><td>${ex(s)}</td><td>${esc(m)}</td></tr>`).join('')}</table>
-    <p class="muted">自動変換が困るとき（例：プライマー名 KO1 などが化学式と誤認されたとき）は、記録画面の「化学式の数字を下付き」を外すか、^{ } _{ } で手動で書いてください。</p></div>
-  <div class="card"><h3 style="margin-top:0">「：」を縦にそろえる（文章ブロック）</h3>
-    <p>行を選んで書式ボタンの「「：」を縦にそろえる」を押すと、各行の最初の「：」の位置が縦にそろいます（もう一度押すと元に戻る）。行の途中で <b>Tab</b> キーを押すと、そこがそろえる位置になります（Word のタブと同じ。「：」がなくても使えます）。行の先頭で Tab を押したときは、今までどおり字下げです。</p>
-    <div class="sheet" style="box-shadow:none;width:auto;min-height:0;padding:6px 10px;background:#fff">${renderText("Agarose\t：0.14g\nTAE buffer\t：14 mL\nEtBr（10 mg/mL）\t：1 µL", { mode: "preview" })}</div></div>
-  <div class="card"><h3 style="margin-top:0">操作手順ブロックの書き方</h3>
-    <pre style="font-family:var(--mincho);background:#f7f7f7;padding:10px">・遠心（14,000rpm、1min、25℃）
-・上清をピペットで除く
-　・字下げした行は補足（矢印は入らない）
-※「※」で始まる行も補足
+  const P = { mode: 'preview', chem: true };
+  // 印刷での見た目（用紙と同じ明朝・同じ描き方）
+  const ex = s => `<span class="sheet hx-inline">${inlineFmt(s, P)}</span>`;
+  const sheet = html => `<div class="sheet hx-sheet">${html}</div>`;
+  const code = s => `<code class="hx-code">${esc(s)}</code>`;
+  const kbd = s => s.split(/\+(?!$)/).map(k => `<kbd>${esc(k)}</kbd>`).join('<span class="hx-plus">+</span>');
+  // 「書く」と「印刷では」を左右に並べた見本
+  const pair = (src, html) => `<div class="hx-pair"><div><div class="hx-cap">編集欄に書く</div><pre class="hx-src">${esc(src)}</pre></div>
+    <div class="hx-arrow" aria-hidden="true">→</div><div><div class="hx-cap">印刷では</div>${sheet(html)}</div></div>`;
+  const sec = (id, icon, title, lead, body) => `<section class="card hx-sec" id="hx-${id}" data-hx><h3><span class="hx-ico" aria-hidden="true">${icon}</span>${title}</h3>${lead ? `<p class="hx-lead">${lead}</p>` : ''}${body}</section>`;
 
-・空行で区切ると、次のステップとの間に矢印が入らない</pre>
-    ${renderSteps('・遠心（14,000rpm、1min、25℃）\n・上清をピペットで除く\n　・字下げした行は補足（矢印は入らない）\n※「※」で始まる行も補足\n\n・空行で区切ると、次のステップとの間に矢印が入らない', { mode: 'print', chem: true }).replace(/^/, '<div class="sheet" style="box-shadow:none">') + '</div>'}</div>`;
+  const fmtRows = [
+    ['太字', '**Buffer P1**', 'Ctrl+B', '試薬名・大事な数字'],
+    ['強調（黄色のマーカー）', '==37℃==', 'Ctrl+Alt+H', '見落としたくない条件'],
+    ['注意（赤い字）', '!!無菌操作!!', 'Ctrl+Alt+R', '危険・失敗しやすい所'],
+    ['下線', '__50mLファルコン__', 'Ctrl+U', '器具・チューブの指定'],
+    ['枠囲み', '||PCR||', 'Ctrl+Alt+K', 'ラベル・略号'],
+  ];
+  const autoRows = [
+    ['MgCl2, (NH4)2SO4, H2O', '化学式の数字 → 下付き', '自動'],
+    ['His12, His6-Orc2', 'タグの個数 → 下付き', '自動'],
+    ['Orc2(1-236)', 'タンパク質名の直後の残基範囲 → 上付き', '自動'],
+    ['Mg^{2+}', '上付き（手で指定）', 'Ctrl+Shift+='],
+    ['K_{d}', '下付き（手で指定）', 'Ctrl+Shift++'],
+  ];
+  const keys = [
+    ['Ctrl+Alt+V', '可変欄'], ['Ctrl+Alt+D', '可変欄（選んだ文字を既定値に）'], ['Ctrl+B', '太字'], ['Ctrl+Alt+H', '強調（黄）'],
+    ['Ctrl+Alt+R', '注意（赤）'], ['Ctrl+U', '下線'], ['Ctrl+Alt+K', '枠囲み'], ['Ctrl+Shift+=', '上付き'], ['Ctrl+Shift++', '下付き'],
+    ['Tab', '行の先頭：字下げ／行の途中：縦をそろえる位置'], ['Shift+Tab', '字下げを戻す'], ['Tab', '記録を書く画面：次の黄色の欄へ'],
+  ];
+  const faq = [
+    ['化学式でない文字まで下付きになった（例：プライマー名 KO1）', '記録の画面の「化学式の数字を下付き」のチェックを外します。一部だけ直したいときは、自動に頼らず ^{ } と _{ } で手で書きます。'],
+    ['記号（[[ や ** ）が印刷にそのまま出る', '前と後ろの記号がそろっているか確かめてください（例：**太字** の後ろの ** を忘れていないか）。ボタンで付けると、記号を打ち間違えません。'],
+    ['ページの途中で、見出しや手順が切れる', '「印刷プレビュー」でブロックをドラッグして並べ替えるか、編集画面で「＋ ここにブロックを追加」→「改ページ」を入れます。'],
+    ['カラーで印刷したのに白黒になる', '印刷画面の「カラー」を「カラー」にします（見当たらないときは「詳細設定」の中）。白黒プリンターなら、印刷プレビューの「色」で「白黒向け」を選ぶと、黄色は灰色、赤字は太字＋波線になります。'],
+    ['Word や PDF の手順書を使いたい', '「プロトコルの管理」の「ファイルを選ぶ」で取り込めます（画面にドラッグ＆ドロップでも可）。取り込んだ後に自由に直せます。'],
+    ['画面の文字が小さい・大きい', '左のメニューのいちばん下の「文字 小・中・大・特大」で変えられます。印刷の大きさは変わりません。'],
+  ];
+
+  $app.innerHTML = `<div class="help">
+  <div class="hx-hero">
+    <div><h2>書き方のヘルプ</h2><p class="hx-sub">はじめての人は <b>①「3ステップ」</b> → <b>②「練習帳」</b> の順に見ると、すぐ使えます。</p></div>
+    <input type="text" id="hxq" placeholder="やりたいことで探す（例：太字、赤、矢印、そろえる）" aria-label="ヘルプを探す">
+  </div>
+  <nav class="hx-toc" aria-label="目次">${[['flow', '3ステップ'], ['try', '練習帳'], ['var', '可変欄'], ['fmt', '文字の飾り'], ['align', '縦をそろえる'], ['steps', '操作手順の矢印'], ['group', 'かっこ・まとめ'], ['sub', '上付き・下付き'], ['keys', 'ショートカット'], ['faq', '困ったとき']]
+    .map(([id, t]) => `<button type="button" class="hx-chip" data-jump="hx-${id}">${t}</button>`).join('')}</nav>
+  <p class="hx-none muted" hidden>見つかりませんでした。別の言葉で探すか、目次から選んでください。</p>
+
+  ${sec('flow', '🧭', 'このツールの使い方は3ステップ', '', `<ol class="hx-flow">
+    <li><span class="hx-num">1</span><b>プロトコルを作る</b><span>手順書を1回だけ作ります。毎回変わる数字は「可変欄」にしておきます。</span><a class="btn small" href="#/protocols">プロトコルの管理へ</a></li>
+    <li><span class="hx-num">2</span><b>記録を書く</b><span>実験のたびに、黄色の欄（可変欄）だけを埋めます。ほかは自動で入ります。</span><a class="btn small" href="#/">ホームへ</a></li>
+    <li><span class="hx-num">3</span><b>印刷する</b><span>「保存して印刷プレビュー」→「印刷する」。ノートに貼れる大きさで出ます。</span><a class="btn small" href="#/records">記録の一覧へ</a></li></ol>`)}
+
+  ${sec('try', '✏️', '練習帳：書いてすぐ試せる', '下の欄に書くと、右に印刷での見た目が出ます。上のボタンも本物と同じように使えます。ここで書いた内容は保存されません。', `
+    <div class="hx-try blk">
+      <div class="hx-try-bar">${markupBar()}</div>
+      <div class="row hx-try-opt">ブロックの種類 <label><input type="radio" name="hxk" value="text" checked> 文章</label><label><input type="radio" name="hxk" value="steps"> 操作手順（↓自動）</label>
+        <span class="spacer"></span><span class="muted">見本を入れる：</span>
+        <button type="button" class="small" data-hxs="mat">試薬と量</button><button type="button" class="small" data-hxs="steps">操作手順</button><button type="button" class="small" data-hxs="fmt">文字の飾り</button><button type="button" class="small" data-hxs="clear">空にする</button></div>
+      <div class="hx-try-grid"><textarea id="hxta" rows="9" spellcheck="false"></textarea><div class="hx-try-out" id="hxout" aria-live="polite"></div></div>
+    </div>`)}
+
+  ${sec('var', '🟨', '可変欄：毎回変わる所を、あとで埋める欄にする', 'サンプル数・温度・日付のように<b>実験のたびに変わる所</b>に使います。記録を書く画面では黄色の入力欄になり、空のまま印刷すると手書き用の灰色の欄になります。', `
+    <div class="hx-3">
+      <div><div class="hx-cap">① プロトコルに書く</div><pre class="hx-src">インキュベート [[温度=37]]℃
+サンプル [[サンプル数]] 本</pre></div>
+      <div><div class="hx-cap">② 記録を書く画面</div>${sheet('<div class="ln">インキュベート <input class="vin" value="37" readonly tabindex="-1" style="width:3em">℃</div><div class="ln">サンプル <input class="vin empty" value="" placeholder="サンプル数" readonly tabindex="-1" style="width:6.5em"> 本</div>')}</div>
+      <div><div class="hx-cap">③ 印刷では</div>${sheet(`<div class="ln">${inlineFmt('インキュベート [[温度=37]]℃', { mode: 'print', chem: true })}</div><div class="ln">${inlineFmt('サンプル [[サンプル数]] 本', { mode: 'print', chem: true })}</div>`)}</div>
+    </div>
+    <table class="hx-table"><tr><th>作り方</th><th>書き方</th><th>こんなときに</th></tr>
+      <tr data-hx><td>文字を選ばずに「可変欄」ボタン（${kbd('Ctrl+Alt+V')}）</td><td>${code('[[]]')}</td><td>とりあえず空の欄を入れたい</td></tr>
+      <tr data-hx><td>文字を選んで「可変欄」ボタン</td><td>${code('[[サンプル数]]')}</td><td>何を書く欄か、薄い字で説明を出したい</td></tr>
+      <tr data-hx><td>数字を選んで「可変欄（既定値つき）」（${kbd('Ctrl+Alt+D')}）</td><td>${code('[[=37]]')}</td><td>いつもの値を最初から入れておきたい</td></tr>
+      <tr data-hx><td>説明と既定値の両方</td><td>${code('[[温度=37]]')}</td><td>いつもは37だが、変えることもある</td></tr>
+      <tr data-hx><td>日本語入力のまま全角で打つ</td><td>${code('［［温度］］')}</td><td>入力の切り替えが面倒（自動で [[温度]] に直る）</td></tr></table>`)}
+
+  ${sec('fmt', '🖍️', '文字の飾り：太字・強調・注意など', '文字を<b>選んでからボタン</b>を押します（またはショートカット）。同じボタンをもう一度押すと外れます。', `
+    <table class="hx-table"><tr><th>飾り</th><th>書き方</th><th>印刷では</th><th>ショートカット</th><th>使いどころ</th></tr>
+    ${fmtRows.map(([n, s, k, u]) => `<tr data-hx><td><b>${n}</b></td><td>${code(s)}</td><td>${ex(s)}</td><td class="nowrap">${kbd(k)}</td><td class="muted">${u}</td></tr>`).join('')}</table>`)}
+
+  ${sec('align', '📐', '「：」を縦にそろえる（文章ブロック）', '試薬と量のように「名前：量」が続くときに、<b>「：」の位置をそろえて読みやすく</b>します。Word のタブと同じ考え方です。', `
+    ${pair('Agarose［Tab］：0.14g\nTAE buffer［Tab］：14 mL\nEtBr（10 mg/mL）［Tab］：1 µL', renderText('Agarose\t：0.14g\nTAE buffer\t：14 mL\nEtBr（10 mg/mL）\t：1 µL', P))}
+    <ul class="hx-list"><li data-hx><b>ボタンで：</b>行を選んで「「：」を縦にそろえる」→ 各行の最初の「：」がそろいます（もう一度押すと元に戻る）。</li>
+      <li data-hx><b>キーで：</b>行の途中で ${kbd('Tab')} を押すと、そこがそろえる位置になります（「：」がなくても、1行に何か所でも可）。</li>
+      <li data-hx><b>そろう範囲：</b>続いた行（字下げが同じ）がまとめてそろいます。空行で区切れます。</li>
+      <li data-hx><b>行の先頭</b>で ${kbd('Tab')} を押したときは、字下げになります。</li></ul>`)}
+
+  ${sec('steps', '⬇️', '操作手順ブロック：矢印は自動で入る', '<b>1行に1つの操作</b>を書くだけで、操作の間に下向きの矢印が入ります。補足は字下げするか「※」で始めます。', `
+    ${pair('・遠心（14,000rpm、1min、25℃）\n・上清をピペットで除く\n　・字下げした行は補足（矢印は入らない）\n※「※」で始まる行も補足\n\n・空行の後は、矢印なしで始まる', renderSteps('・遠心（14,000rpm、1min、25℃）\n・上清をピペットで除く\n　・字下げした行は補足（矢印は入らない）\n※「※」で始まる行も補足\n\n・空行の後は、矢印なしで始まる', P))}`)}
+
+  ${sec('group', '🗂️', 'かっこ・まとめ：何行かをひとまとまりにする', '行を選んで「その他の書式」のボタンを押すと、前後に印の行が入ります。', `
+    <div class="hx-grid3">
+      <div data-hx><div class="hx-cap">まとめてかっこ（ ）</div>${pair('((\n　Buffer P1 を加える\n　vortex\n))', renderText('((\n　Buffer P1 を加える\n　vortex\n))', P))}</div>
+      <div data-hx><div class="hx-cap">中かっこ ｝＋コメント</div>${pair('>>\n・スイングローター：4℃\n・RNase：常温に溶かす\n<< 両方とも30分かかる', renderText('>>\n・スイングローター：4℃\n・RNase：常温に溶かす\n<< 両方とも30分かかる', P))}</div>
+      <div data-hx><div class="hx-cap">まとめて枠 ▢</div>${pair('{{\n　※ここは無菌操作\n　※手袋を替える\n}}', renderText('{{\n　※ここは無菌操作\n　※手袋を替える\n}}', P))}</div>
+    </div>`)}
+
+  ${sec('sub', '🧪', '上付き・下付き：化学式は自動', 'よく使う形は自動で直ります。思いどおりにならないときだけ、手で指定します。', `
+    <table class="hx-table"><tr><th>書き方</th><th>印刷では</th><th>どうなる</th><th>手で付けるとき</th></tr>
+    ${autoRows.map(([s, m, k]) => `<tr data-hx><td>${code(s)}</td><td>${ex(s)}</td><td>${m}</td><td class="nowrap">${k === '自動' ? '<span class="hx-badge">自動</span>' : kbd(k)}</td></tr>`).join('')}</table>`)}
+
+  ${sec('keys', '⌨️', 'ショートカット', 'ボタンにマウスを乗せても、同じ説明とショートカットが出ます。', `
+    <div class="hx-keys">${keys.map(([k, t]) => `<div class="hx-key" data-hx><span class="nowrap">${kbd(k)}</span><span>${t}</span></div>`).join('')}</div>`)}
+
+  ${sec('faq', '🛟', '困ったとき', '', faq.map(([q, a]) => `<details class="hx-faq" data-hx><summary>${q}</summary><p>${a}</p></details>`).join(''))}
+  </div>`;
+
+  // ---- 目次：押すとその場所へ ----
+  $app.querySelectorAll('[data-jump]').forEach(b => b.onclick = () => {
+    const t = document.getElementById(b.dataset.jump);
+    if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+  // ---- 探す：言葉を含む項目・まとまりだけ残す（日本語入力の変換中は待つ） ----
+  const q = document.getElementById('hxq');
+  onSearchInput(q, () => {
+    const w = normQ(q.value.trim());
+    let any = false;
+    $app.querySelectorAll('.hx-sec').forEach(s => {
+      const hitSec = !w || normQ(s.querySelector('h3').textContent + (s.querySelector('.hx-lead') || { textContent: '' }).textContent).includes(w);
+      let hitItem = false;
+      s.querySelectorAll('[data-hx]').forEach(it => {
+        const ok = !w || hitSec || normQ(it.textContent).includes(w);
+        it.classList.toggle('hx-hide', !ok);
+        if (ok && w) hitItem = true;
+        // 探して見つかった「困ったとき」は開いて見せ、探すのをやめたら閉じる
+        if (it.tagName === 'DETAILS') { if (ok && w && !hitSec) { it.open = true; it.dataset.auto = '1'; } else if (!w && it.dataset.auto) { it.open = false; delete it.dataset.auto; } }
+      });
+      const show = !w || hitSec || hitItem;
+      s.hidden = !show;
+      if (show) any = true;
+    });
+    $app.querySelector('.hx-none').hidden = any;
+  }, 200);
+  // ---- 練習帳：書くとすぐ右に印刷の見た目 ----
+  const SAMPLES = {
+    mat: ['text', '【材料】\nAgarose\t：0.14g\nTAE buffer\t：14 mL\nEtBr（10 mg/mL）\t：[[量=1]] µL\n　※よく混ぜてから電子レンジへ'],
+    steps: ['steps', '・菌液を [[量=1.5]] mL 取る\n・遠心（14,000rpm、1min、25℃）\n　※ローターのバランスを取る\n・上清を除く\n・==Buffer P1== を 250 µL 加える'],
+    fmt: ['text', '**太字**　==強調（黄）==　!!注意（赤）!!\n__下線__　||枠囲み||\nMgCl2　H2O　Mg^{2+}'],
+  };
+  const ta = document.getElementById('hxta'), out = document.getElementById('hxout');
+  const kind = () => ($app.querySelector('input[name="hxk"]:checked') || {}).value || 'text';
+  const draw = () => {
+    const v = ta.value;
+    out.innerHTML = v.trim() ? sheet(kind() === 'steps' ? renderSteps(v, P) : renderText(v, P)) : '<p class="muted hx-empty">ここに印刷での見た目が出ます。左の欄に書くか、「見本を入れる」を押してください。</p>';
+  };
+  ta.addEventListener('input', draw);
+  $app.querySelectorAll('input[name="hxk"]').forEach(r => r.onchange = draw);
+  $app.querySelectorAll('[data-hxs]').forEach(b => b.onclick = () => {
+    const s = SAMPLES[b.dataset.hxs];
+    if (s) { $app.querySelector(`input[name="hxk"][value="${s[0]}"]`).checked = true; ta.value = s[1]; } else ta.value = '';
+    draw(); ta.focus();
+  });
+  ta.value = SAMPLES.mat[1];
+  bindMarkupBar($app.querySelector('.hx-try'));
+  draw();
 }
 
 router();

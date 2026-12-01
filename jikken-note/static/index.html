@@ -6,7 +6,10 @@
 <title>実験ノート印刷</title>
 <link rel="icon" href="/icon.ico">
 <link rel="stylesheet" href="/style.css">
-<script>try { var z = localStorage.getItem('jn_zoom'); if (z) document.documentElement.style.setProperty('--z', z); } catch (e) {}</script>
+<script>try { var z = localStorage.getItem('jn_zoom'); if (z) document.documentElement.style.setProperty('--z', z);
+  var th = localStorage.getItem('jn_theme'), fo = localStorage.getItem('jn_font');   // テーマは画面が出る前に当てる（ちらつき防止）
+  if (th) document.documentElement.dataset.theme = th; if (fo) document.documentElement.dataset.font = fo;
+  if (localStorage.getItem('jn_chara') === 'off') document.documentElement.dataset.chara = 'off'; } catch (e) {}</script>
 </head>
 <body>
 <header class="topbar no-print">

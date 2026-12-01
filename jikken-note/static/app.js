@@ -1565,7 +1565,7 @@ function blockEditorHtml(b, i, n) {
         ${b.src ? '<span class="muted">画像あり</span>' : '<span class="muted">画像なし</span>'}</div>`;
       break;
   }
-  return `<div class="blk cat${BLOCK_CAT[b.type] ?? 3}${b.print === false ? ' off' : ''}"><div class="blk-head"><span class="type">${BLOCK_TYPES[b.type]}</span><label class="pchk-ed" title="チェックを外すと、このブロックは印刷されません"><input type="checkbox" data-bind="${bp}.print" data-rerender="1" ${b.print === false ? '' : 'checked'}> 印刷</label>
+  return `<div class="blk cat${BLOCK_CAT[b.type] ?? 3}${b.print === false ? ' off' : ''}" data-btype="${b.type}" data-face="${charaFaceOf(b, i)}"><div class="blk-head"><span class="type">${BLOCK_TYPES[b.type]}</span><label class="pchk-ed" title="チェックを外すと、このブロックは印刷されません"><input type="checkbox" data-bind="${bp}.print" data-rerender="1" ${b.print === false ? '' : 'checked'}> 印刷</label>
     ${b.type === 'pagebreak' ? '' : `<label class="fs-ed" title="このブロックの文字の大きさ">文字 <select data-bind="${bp}.fs" data-num="1">${[60, 70, 80, 90, 100, 110, 120, 130, 150].map(v => `<option value="${v}" ${(+b.fs || 100) === v ? 'selected' : ''}>${v}%</option>`).join('')}</select></label>`}
     ${b.beside ? `<span class="badge">前のブロックの右に並べる <button type="button" class="small" data-act="unbeside" data-i="${i}">解除</button></span>` : ''}
     ${+b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? `<span class="badge">幅 ${+b.w}mm <button type="button" class="small" data-act="unw" data-i="${i}">元に戻す</button></span>` : ''}<span class="spacer"></span>
@@ -3650,7 +3650,7 @@ function viewHelp() {
     ['ページの途中で、見出しや手順が切れる', '「印刷プレビュー」でブロックをドラッグして並べ替えるか、編集画面で「＋ ここにブロックを追加」→「改ページ」を入れます。'],
     ['カラーで印刷したのに白黒になる', '印刷画面の「カラー」を「カラー」にします（見当たらないときは「詳細設定」の中）。白黒プリンターなら、印刷プレビューの「色」で「白黒向け」を選ぶと、黄色は灰色、赤字は太字＋波線になります。'],
     ['Word や PDF の手順書を使いたい', '「プロトコルの管理」の「ファイルを選ぶ」で取り込めます（画面にドラッグ＆ドロップでも可）。取り込んだ後に自由に直せます。'],
-    ['画面の文字が小さい・大きい', '左のメニューのいちばん下の「文字 小・中・大・特大」で変えられます。印刷の大きさは変わりません。'],
+    ['画面の文字が小さい・大きい', '画面右上の「文字 小・中・大・特大」で変えられます。印刷の大きさは変わりません。'],
   ];
 
   $app.innerHTML = `<div class="help">
@@ -3794,8 +3794,8 @@ function viewHelp() {
 
 router();
 
-// ===== 画面の見た目の補助（左メニュー・言葉の途中で改行しない） =====
-// 左メニューで今いる画面を濃く表示し、せまい画面ではアイコンだけにする
+// ===== 画面の見た目の補助（上のメニュー・言葉の途中で改行しない） =====
+// 上のメニューで今いる画面を濃く表示し、せまい画面ではアイコンだけにする
 (function () {
   function mark() {
     var h = location.hash || '#/';
@@ -3807,10 +3807,10 @@ router();
     });
   }
   document.querySelectorAll('.topbar nav a').forEach(function (a) { a.title = a.textContent.trim(); });
-  // 画面の実際の広さ（文字の大きさ「小〜特大」も考える）がせまいときは、左メニューをアイコンだけにする
+  // 画面の実際の広さ（文字の大きさ「小〜特大」も考える）がせまいときは、上のメニューをアイコンだけにする
   function fitSide() {
     var z = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
-    document.documentElement.classList.toggle('side-mini', innerWidth / z < 1100);
+    document.documentElement.classList.toggle('nav-mini', innerWidth / z < 1180);
   }
   window.addEventListener('resize', fitSide);
   new MutationObserver(fitSide).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
@@ -3851,4 +3851,141 @@ router();
   var app = document.getElementById('app');
   new MutationObserver(function () { wrapLabels(app); wrapDates(app); }).observe(app, { childList: true, subtree: true });
   wrapLabels(app); wrapDates(app);
+})();
+
+// ===== テーマ（色・文字の形）を選ぶ。PCごとに覚える（印刷には効かない） =====
+(function () {
+  const THEMES = [['', 'ラベンダー', '#cdb6fa'], ['mint', 'ミント', '#9fe1cb'], ['sky', 'スカイ', '#b5d4f4'], ['peach', 'ピーチ', '#f5c4b3'], ['night', 'ナイト（暗い）', '#2c2950']];
+  const FONTS = [['', 'BIZ UDPゴシック', '"BIZ UDPGothic","BIZ UDPゴシック",sans-serif'], ['noto', 'Noto Sans JP', '"Noto Sans JP",sans-serif'],
+    ['kyokasho', 'UDデジタル教科書体', '"UD Digi Kyokasho NP-R","UD デジタル 教科書体 NP-R","UD Digi Kyokasho N-R",sans-serif'], ['meiryo', 'メイリオ', '"Meiryo UI","Meiryo",sans-serif'], ['yu', '游ゴシック', '"Yu Gothic UI","Yu Gothic",sans-serif']];
+  const get = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
+  const put = (k, v) => { try { if (v) localStorage.setItem(k, v); else localStorage.removeItem(k); } catch (e) { /* 覚えられなくても使える */ } };
+  const apply = () => {
+    const t = get('jn_theme'), f = get('jn_font'), h = document.documentElement;
+    if (t) h.dataset.theme = t; else delete h.dataset.theme;
+    if (f) h.dataset.font = f; else delete h.dataset.font;
+    if (get('jn_chara') === 'off') h.dataset.chara = 'off'; else delete h.dataset.chara;
+  };
+  apply();
+  const bar = document.querySelector('.topbar');
+  if (!bar) return;
+  const wrap = document.createElement('span');
+  wrap.className = 'theme-wrap no-print';
+  wrap.innerHTML = `<button type="button" class="theme-btn" aria-haspopup="true" aria-expanded="false" title="画面の色と文字の形を変える（このPCだけ。印刷は変わりません）"><i aria-hidden="true"></i><span>テーマ</span></button>
+    <div class="theme-pop" hidden role="dialog" aria-label="テーマ">
+      <h4>色</h4><div class="theme-row">${THEMES.map(([v, l, c]) => `<button type="button" class="theme-opt" data-theme-v="${v}"><span class="sw" style="background:${c}"></span>${l}</button>`).join('')}</div>
+      <h4>文字の形</h4><div class="theme-row">${FONTS.map(([v, l, ff]) => `<button type="button" class="theme-opt font" data-font-v="${v}" style="font-family:${ff.replace(/"/g, '&quot;')}"><b>遠心 1min</b>${l}</button>`).join('')}</div>
+      <h4>キャラクター</h4><div class="theme-row"><button type="button" class="theme-opt" data-chara-v=""><span class="sw" style="background:#f4a3c0"></span>表示する</button><button type="button" class="theme-opt" data-chara-v="off"><span class="sw" style="background:#d4d2da"></span>表示しない</button></div>
+      <p class="theme-note">このPCだけに覚えます（ほかの人の画面は変わりません）。印刷の文字（明朝体）と用紙の見た目は変わりません。</p>
+    </div>`;
+  const zoom = bar.querySelector('.zoomctl');
+  if (zoom) bar.insertBefore(wrap, zoom); else bar.appendChild(wrap);
+  if (zoom) zoom.style.marginLeft = '0';
+  wrap.style.marginLeft = 'auto';
+  const btn = wrap.querySelector('.theme-btn'), pop = wrap.querySelector('.theme-pop');
+  const mark = () => {
+    pop.querySelectorAll('[data-theme-v]').forEach(b => b.classList.toggle('on', b.dataset.themeV === get('jn_theme')));
+    pop.querySelectorAll('[data-font-v]').forEach(b => b.classList.toggle('on', b.dataset.fontV === get('jn_font')));
+    pop.querySelectorAll('[data-chara-v]').forEach(b => b.classList.toggle('on', b.dataset.charaV === get('jn_chara')));
+  };
+  const open = v => { pop.hidden = !v; btn.setAttribute('aria-expanded', String(v)); if (v) mark(); };
+  btn.onclick = e => { e.stopPropagation(); open(pop.hidden); };
+  pop.onclick = e => {
+    e.stopPropagation();
+    const b = e.target.closest('[data-theme-v],[data-font-v],[data-chara-v]');
+    if (!b) return;
+    if (b.dataset.themeV !== undefined) put('jn_theme', b.dataset.themeV);
+    else if (b.dataset.fontV !== undefined) put('jn_font', b.dataset.fontV);
+    else { put('jn_chara', b.dataset.charaV); apply(); window.dispatchEvent(new Event('jn-chara')); }
+    apply(); mark();
+  };
+  document.addEventListener('click', () => open(false));
+  document.addEventListener('keydown', e => { if (e.key === 'Escape') open(false); });
+})();
+
+// ===== キャラクター（オリジナル。ブロックの種類ごとに1人ずつ。表情はブロックごとに変わる） =====
+//   テーマの窓の「キャラクター」で、あり／なしを選べる（PCごとに覚える。印刷には出ない）
+function charaFaceOf(b, i) {
+  const t = String(b.id || i);
+  let h = 0;
+  for (let k = 0; k < t.length; k++) h = (h * 31 + t.charCodeAt(k)) >>> 0;
+  return h % 4;
+}
+const CHARA = (() => {
+  // 顔：0 にっこり／1 ウインク／2 わあ（口を開ける）／3 すやすや
+  const face = (cx, cy, s, e) => {
+    const k = n => +(n * s).toFixed(2), E = '#2b2233';
+    const eye = (x, wink) => wink ? `<path d="M${x - k(3)} ${cy} q${k(3)} ${k(-3)} ${k(6)} 0" stroke="${E}" stroke-width="${k(1.8)}" fill="none" stroke-linecap="round"/>`
+      : `<circle cx="${x}" cy="${cy}" r="${k(2.6)}" fill="${E}"/><circle cx="${x + k(0.9)}" cy="${cy - k(1)}" r="${k(0.9)}" fill="#fff"/>`;
+    const sleepy = x => `<path d="M${x - k(3)} ${cy} q${k(3)} ${k(3)} ${k(6)} 0" stroke="${E}" stroke-width="${k(1.8)}" fill="none" stroke-linecap="round"/>`;
+    const eyes = e === 1 ? eye(cx - k(7), true) + eye(cx + k(7)) : e === 3 ? sleepy(cx - k(7)) + sleepy(cx + k(7)) : eye(cx - k(7)) + eye(cx + k(7));
+    const mouth = e === 2 ? `<ellipse cx="${cx}" cy="${cy + k(6)}" rx="${k(2.8)}" ry="${k(3.2)}" fill="${E}"/><ellipse cx="${cx}" cy="${cy + k(7.5)}" rx="${k(1.8)}" ry="${k(1.3)}" fill="#ff8aa5"/>`
+      : e === 3 ? `<path d="M${cx - k(2)} ${cy + k(6)} h${k(4)}" stroke="${E}" stroke-width="${k(1.8)}" stroke-linecap="round"/>`
+      : `<path d="M${cx - k(3.5)} ${cy + k(4)} Q${cx} ${cy + k(8)} ${cx + k(3.5)} ${cy + k(4)}" stroke="${E}" stroke-width="${k(1.8)}" fill="none" stroke-linecap="round"/>`;
+    const cheeks = `<ellipse cx="${cx - k(12)}" cy="${cy + k(5)}" rx="${k(3.4)}" ry="${k(2.2)}" fill="#ff9db5" opacity=".75"/><ellipse cx="${cx + k(12)}" cy="${cy + k(5)}" rx="${k(3.4)}" ry="${k(2.2)}" fill="#ff9db5" opacity=".75"/>`;
+    const zz = e === 3 ? `<text x="${cx + k(13)}" y="${cy - k(9)}" font-size="${k(9)}" font-family="sans-serif" font-weight="700" fill="#7b8ab8">z</text>` : '';
+    return eyes + mouth + cheeks + zz;
+  };
+  const L = 'stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"';
+  // 名前：[ブロックの種類, 名前, 体（顔の位置 cx, cy, 大きさ）]
+  const BODY = {
+    heading: ['しけんかん', (e) => `<rect x="21" y="3" width="22" height="7" rx="3" fill="#ffd6e4" stroke="#8a2850" ${L}/><path d="M23 10h18v40a9 9 0 0 1-18 0z" fill="#fff5f9" stroke="#8a2850" ${L}/><path d="M24.3 30h15.4v20a7.7 7.7 0 0 1-15.4 0z" fill="#f4a3c0"/>${face(32, 40, 0.62, e)}`],
+    text: ['ビーカー', (e) => `<path d="M13 8h38l-3 4v40c0 4-3 6-6 6H22c-3 0-6-2-6-6V12z" fill="#eef4ff" stroke="#0c447c" ${L}/><path d="M16.5 30h31v22c0 2.5-2 4-4 4h-23c-2 0-4-1.5-4-4z" fill="#85b7eb"/><path d="M41 16h5M41 22h5" stroke="#0c447c" stroke-width="2"/>${face(32, 41, 0.85, e)}`],
+    steps: ['ピペット', (e) => `<path d="M28 34h8v14l-2.5 13h-3L28 48z" fill="#f7f7fb" stroke="#4a3d6b" ${L}/><path d="M29.3 44h5.4v4l-1.8 10h-1.8l-1.8-10z" fill="#b99cf5"/><circle cx="32" cy="19" r="16" fill="#ff8f8f" stroke="#8a2020" ${L}/><ellipse cx="25" cy="12" rx="4" ry="2.5" fill="#fff" opacity=".55"/>${face(32, 19, 0.75, e)}`],
+    materials: ['フラスコ', (e) => `<path d="M24 6h16v4h-2v12l14 26c3 6-1 12-8 12H20c-7 0-11-6-8-12l14-26V10h-2z" fill="#f4efff" stroke="#4a3d6b" ${L}/><path d="M17 40h30l5 9c2 5-1 9-7 9H19c-6 0-9-4-7-9z" fill="#b99cf5"/><circle cx="27" cy="31" r="2" fill="#d9c9fb"/><circle cx="36" cy="27" r="1.5" fill="#d9c9fb"/>${face(32, 45, 0.85, e)}`],
+    mastermix: ['チューブ', (e) => `<rect x="18" y="5" width="28" height="9" rx="3" fill="#bfe9db" stroke="#0b5a4b" ${L}/><path d="M46 8c5 0 8 3 8 7" stroke="#0b5a4b" stroke-width="2.5" fill="none"/><path d="M19 16h26v20L34 58c-1 3-3 3-4 0L19 36z" fill="#f2fbf8" stroke="#0b5a4b" ${L}/><path d="M20.5 27h23v9L33.5 55c-.8 1.8-2.2 1.8-3 0L20.5 36z" fill="#5dcaa5"/>${face(32, 32, 0.8, e)}`],
+    pcr: ['おんどけい', (e) => `<rect x="26" y="3" width="12" height="38" rx="6" fill="#fff" stroke="#8a2020" ${L}/><path d="M29.5 16h5v26h-5z" fill="#ff6b6b"/><path d="M38 12h4M38 20h4M38 28h4" stroke="#8a2020" stroke-width="2"/><circle cx="32" cy="47" r="14" fill="#ff6b6b" stroke="#8a2020" ${L}/>${face(32, 47, 0.68, e)}`],
+    dilution: ['チップ', (e) => `<path d="M12 8h40l-3 6H15z" fill="#cfe3fb" stroke="#0c447c" ${L}/><path d="M15 14h34L35 58c-1 3-5 3-6 0z" fill="#eaf3fd" stroke="#0c447c" ${L}/><path d="M22 36h20l-7 22c-1 3-5 3-6 0z" fill="#85b7eb" opacity=".8"/>${face(32, 25, 0.8, e)}`],
+    gibson: ['ディーエヌエー', (e) => `<circle cx="32" cy="36" r="22" fill="#e9e3fb" stroke="#4a3d6b" ${L}/><path d="M22 4c8 4 12 8 20 12M42 4c-8 4-12 8-20 12" stroke="#7f77dd" stroke-width="3" fill="none" stroke-linecap="round"/><path d="M27 7.5h10M26 12.5h12" stroke="#f0997b" stroke-width="2.5" stroke-linecap="round"/>${face(32, 36, 0.9, e)}`],
+    table: ['しやくびん', (e) => `<rect x="24" y="3" width="16" height="9" rx="2" fill="#4a3d6b"/><path d="M26 12h12v5l8 6v32c0 3-2 5-5 5H23c-3 0-5-2-5-5V23l8-6z" fill="#c98a4b" stroke="#6b3a12" ${L}/><rect x="21" y="30" width="22" height="20" rx="3" fill="#fffaf2" stroke="#6b3a12" stroke-width="2"/>${face(32, 39, 0.62, e)}`],
+    image: ['だいちょうきん', (e) => `<path d="M8 40c-6 2-8 6-6 9M56 40c6 2 8 6 6 9M14 26c-4-3-5-7-3-10M50 26c4-3 5-7 3-10" stroke="#3b6d11" stroke-width="2" fill="none" stroke-linecap="round"/><rect x="7" y="18" width="50" height="32" rx="16" fill="#c0dd97" stroke="#3b6d11" ${L}/><circle cx="16" cy="28" r="2" fill="#97c459"/><circle cx="48" cy="41" r="2.5" fill="#97c459"/>${face(32, 33, 0.85, e)}`],
+    tubes: ['こうぼ', (e) => `<circle cx="49" cy="17" r="10" fill="#faeeda" stroke="#854f0b" ${L}/><circle cx="29" cy="38" r="22" fill="#fac775" stroke="#854f0b" ${L}/><circle cx="20" cy="26" r="2.5" fill="#fff" opacity=".6"/>${face(29, 38, 0.9, e)}`],
+    gel: ['ゲル', (e) => `<rect x="6" y="12" width="52" height="42" rx="6" fill="#e6f1fb" stroke="#0c447c" ${L}/><path d="M13 18h6M24 18h6M35 18h6M46 18h6" stroke="#0c447c" stroke-width="2.5" stroke-linecap="round"/><path d="M13 26h6M24 30h6M35 28h6M46 32h6M13 46h6M46 47h6" stroke="#378add" stroke-width="2.5" stroke-linecap="round"/>${face(32, 40, 0.75, e)}`],
+    pagebreak: ['シャーレ', (e) => `<ellipse cx="32" cy="40" rx="27" ry="15" fill="#fff4ea" stroke="#a14a0c" ${L}/><ellipse cx="32" cy="36" rx="23" ry="11" fill="#ffd9bd"/><circle cx="20" cy="33" r="3" fill="#f0997b"/><circle cx="45" cy="38" r="2.4" fill="#f0997b"/>${face(32, 37, 0.85, e)}`],
+  };
+  const svg = body => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body}</svg>`;
+  const uri = s => `url("data:image/svg+xml,${encodeURIComponent(s)}")`;
+  const get = (type, e = 0) => svg((BODY[type] || BODY.text)[1](e));
+  return { BODY, get, uri, name: t => (BODY[t] || BODY.text)[0] };
+})();
+// キャラクターの CSS を作って入れる（ブロックの右上からのぞく／種類名の左に小さな顔）
+(function () {
+  let css = '';
+  for (const t of Object.keys(CHARA.BODY)) for (let e = 0; e < 4; e++) {
+    css += `html:not([data-chara="off"]) .blk[data-btype="${t}"][data-face="${e}"]::after { background-image: ${CHARA.uri(CHARA.get(t, e))}; }\n`;
+  }
+  for (const t of Object.keys(CHARA.BODY)) css += `html:not([data-chara="off"]) .blk[data-btype="${t}"] .blk-head .type::before { background-image: ${CHARA.uri(CHARA.get(t, 0))}; }\n`;
+  const st = document.createElement('style');
+  st.textContent = css;
+  document.head.appendChild(st);
+})();
+// 画面の上の吹き出し（ホーム・プロトコルの編集・記録を書く）。ことばは毎回少しずつ変わる
+(function () {
+  const TALK = {
+    home: [['text', 'おつかれさま！今日はどの実験をする？', 'プロトコルを選んで「このプロトコルで書く」を押してね'], ['pcr', 'PCR の前は、氷の準備も忘れずに！', '書いた記録は「記録の一覧」からいつでも開けるよ'],
+      ['tubes', 'ふわぁ…今日もいっしょにがんばろう', 'Tailscale を入れると、研究室の外からも開けるよ'], ['image', 'ぼくたち、今日もすくすく増殖中！', '画面右上の「テーマ」で、色や文字の形を変えられるよ']],
+    protocol: [['materials', 'ブロックの間の「＋」から、見出しや手順を足せるよ', 'わたしたちが、ブロックの種類ごとに見張ってるね'], ['steps', '手順は1行に1つ書くと、矢印が自動で入るよ', '毎回変わる数字は「可変欄」にしておくと便利！'],
+      ['mastermix', 'Master mix は「全体−他」で水の量を自動で合わせられるよ', '式（自分で決める）も使えるよ'], ['dilution', '段階希釈は、最終濃度からも決められるよ', '結果の欄で、液が足りるかすぐ分かるよ']],
+    record: [['mastermix', '黄色の欄だけ埋めれば、印刷できるよ', '空のまま印刷すると、手書き用の灰色の欄になるよ'], ['heading', 'Tab キーで、次の黄色の欄に進めるよ', '注意点にチェックすると、書面の最後に追加できるよ'],
+      ['gel', '泳動の画像は、図の下の「この図を編集」で直せるよ', '保存して印刷プレビューで、並べ方も変えられるよ']],
+  };
+  function add() {
+    if (document.documentElement.dataset.chara === 'off') return;
+    const h = location.hash || '#/';
+    const key = h === '#/' || h === '#' ? 'home' : h.startsWith('#/protocol/') ? 'protocol' : /^#\/(record|new)\//.test(h) ? 'record' : null;
+    const app = document.getElementById('app');
+    if (!key || !app || app.querySelector('.chara-talk')) return;
+    const anchor = app.querySelector('.home > h2') || app.querySelector('.toolbar') || app.querySelector('h2');
+    if (!anchor) return;
+    const list = TALK[key], [t, msg, sub] = list[Math.floor(Math.random() * list.length)];
+    const d = document.createElement('div');
+    d.className = 'chara-talk no-print';
+    d.innerHTML = `<i style="background-image:url('data:image/svg+xml,${encodeURIComponent(CHARA.get(t, Math.floor(Math.random() * 3)))}')" title="${CHARA.name(t)}"></i><div class="bub">${msg}<small>${sub}</small><button type="button" class="chara-x" title="この吹き出しを閉じる" aria-label="吹き出しを閉じる">×</button></div>`;
+    d.querySelector('.chara-x').onclick = () => d.remove();
+    anchor.insertAdjacentElement('afterend', d);
+  }
+  const app = document.getElementById('app');
+  if (app) new MutationObserver(add).observe(app, { childList: true });
+  window.addEventListener('jn-chara', () => { document.querySelectorAll('.chara-talk').forEach(e => e.remove()); add(); });
+  add();
 })();

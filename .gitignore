@@ -1,0 +1,9 @@
+# 研究室のデータ（GitHub には上げない）
+jikken-note/data/
+jikken-note/backup/
+# Python・OS が作るファイル
+__pycache__/
+*.pyc
+Thumbs.db
+desktop.ini
+.DS_Store

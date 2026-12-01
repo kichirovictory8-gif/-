@@ -1,0 +1,18 @@
+# 改行コード・文字コードを取り出すときに変えないための設定
+#   .bat と 使い方.txt は Windows 用（.bat は Shift_JIS＋CRLF、使い方.txt は UTF-8(BOM)＋CRLF）。
+#   Git に変換させると文字化け・動作不良の原因になるので、そのままの中身で取り出す。
+*.bat           -text
+*.txt           -text
+# プログラムは LF にそろえる（Windows で開いても動作は同じ）
+*.py            text eol=lf
+*.js            text eol=lf
+*.css           text eol=lf
+*.html          text eol=lf
+*.ps1           text eol=lf
+*.md            text eol=lf
+# 画像・辞書・圧縮データ
+*.png           binary
+*.ico           binary
+*.gz            binary
+*.bcmap         binary
+*.wasm          binary

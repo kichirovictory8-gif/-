@@ -733,3 +733,77 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; font: 700 12px/
 .dil-st td.dil-no { font-weight: 700; text-align: center; }
 /* 記録を書く画面の「この表を編集」の中でも同じ見た目に */
 .sheet .fig-ed .dil-ed { margin-top: 8px; }
+
+/* ===== 切り替えボタン（どちらか1つを選ぶ）===== */
+.seg { display: inline-flex; flex-wrap: wrap; border: 1.5px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+.seg label { position: relative; cursor: pointer; }
+.seg input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.seg span { display: inline-block; padding: 7px 14px; font-weight: 700; font-size: 13px; color: var(--sub, #6b7785); white-space: nowrap; }
+.seg label + label span { border-left: 1.5px solid var(--line); }
+.seg input:checked + span { background: var(--accent-fill, #cdb6fa); color: var(--ink, #222); }
+.seg input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: -3px; }
+.dil-grid .dil-wide { grid-column: 1 / -1; }
+
+/* ===== Master mix：印刷 ===== */
+.sheet .mm { break-inside: avoid; margin: 1mm 0 1.5mm; }
+.sheet .mm-h { margin-bottom: 0.5mm; }
+.sheet table.mm-t { margin-left: 1em; font-size: 0.905em; }
+.sheet table.mm-t td { white-space: nowrap; }
+.sheet table.mm-t td.num { text-align: right; }
+.sheet table.mm-t tr.tot td { font-weight: bold; }
+
+/* ===== Master mix：編集欄 ===== */
+.mm-ed { font-family: var(--ui); font-size: 14px; line-height: 1.5; }
+.mm-cond { margin-bottom: 12px; }
+.mm-cond .dil-card-h { background: #f3edff; }
+.mm-sub { margin-left: 8px; font-size: 12px; font-weight: 400; color: var(--sub, #6b7785); }
+.mm-list { container-type: inline-size; padding: 4px 12px 12px; }
+.mm-row { display: grid; grid-template-columns: minmax(130px, 1.6fr) minmax(170px, 1.3fr) minmax(200px, 2fr) 78px auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid #ebe9f0; }
+.mm-head { font-size: 12px; font-weight: 700; color: var(--sub, #6b7785); padding: 6px 0; }
+.mm-c { min-width: 0; }
+.mm-cap { display: none; font-size: 11px; font-weight: 700; color: var(--sub, #6b7785); margin-bottom: 2px; }
+.mm-c > input[type=text], .mm-name input { width: 100%; height: 38px; border-radius: 10px; }
+.mm-vol .dil-in > input { height: 38px; }
+.mm-vol .dil-in > .mm-kind { height: 38px; border: 1.5px solid var(--line); border-right: none; border-radius: 10px 0 0 10px; padding: 0 4px; font-size: 12px; background: #fff; max-width: 6.5em; }
+.mm-vol .dil-in > .mm-kind + input { border-radius: 0; }
+.mm-vol .dil-in > select.dil-u { height: 38px; }
+.mm-rest { flex: 1; display: inline-flex; align-items: center; height: 38px; padding: 0 10px; border: 1.5px dashed var(--line); border-right: none; color: #4a3d6b; font-weight: 700; background: #faf9fd; }
+.mm-ccin { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; }
+.mm-conc { flex: 1 1 100px; }
+.mm-conc > input { height: 36px; }
+.mm-conc > select.dil-u, .mm-conc > .dil-u { height: 36px; }
+.mm-to { color: var(--sub, #6b7785); font-weight: 700; }
+.mm-addconc { font-size: 12px; padding: 4px 10px; border-style: dashed; color: var(--sub, #6b7785); background: transparent; font-weight: 700; }
+.mm-mini { width: 26px; height: 26px; padding: 0; border-radius: 50%; font-size: 13px; color: var(--sub, #6b7785); }
+.mm-tot { text-align: right; white-space: nowrap; font-size: 14px; }
+.mm-act { display: inline-flex; gap: 4px; justify-content: flex-end; }
+.mm-ic { width: 34px; height: 34px; padding: 0; border-radius: 9px; font-size: 15px; }
+.mm-ic.del { background: #e0525e; border-color: #b33340; color: #fff; }
+.mm-ic.del:hover { background: #c93f4b; }
+.mm-ic:disabled { opacity: .35; }
+.mm-row.neg .mm-rest { color: #c0263c; border-color: #f3b8c0; background: #fff1f2; }
+.mm-add { width: 100%; margin: 10px 0; padding: 10px; border: 1.5px dashed #b9b6c2; border-radius: 12px; background: transparent; font-weight: 700; }
+.mm-add:hover { border-color: var(--accent); color: var(--accent); background: #faf8ff; }
+.mm-foot { background: #dff3ea; border-radius: 10px; border: none; padding: 10px 12px; margin: 0 -4px; font-weight: 700; color: #0b5a4b; }
+.mm-foot .mm-tot { font-size: 15px; }
+.mm-warn:empty { display: none; }
+.mm-warn { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fff8e6; border: 1.5px solid #f0d58a; color: #7a5600; font-size: 13px; font-weight: 700; }
+/* 編集の列がせまいときは、1つの試薬を2段（名前／量・濃度・合計）にまとめる */
+@container (max-width: 760px) {
+  .mm-row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name name act" "vol cc tot"; row-gap: 6px; }
+  .mm-row:has(.mm-conc) { grid-template-areas: "name name act" "vol vol tot" "cc cc cc"; }
+  .mm-name { grid-area: name; } .mm-act { grid-area: act; } .mm-vol { grid-area: vol; } .mm-cc { grid-area: cc; } .mm-tot { grid-area: tot; }
+  .mm-head { display: none; }
+  .mm-tot b::before { content: "合計 "; font-size: 11px; font-weight: 400; color: var(--sub, #6b7785); }
+  .mm-foot { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name vol tot"; }
+  .mm-foot .mm-cc, .mm-foot .mm-act { display: none; }
+}
+.mm-vol .dil-in > .mm-kind { max-width: 5em; } .mm-vol .dil-in > input[type=text] { min-width: 4.2em; } .mm-vol .dil-in > select.dil-u { padding: 0 2px; }
+
+/* ===== ホーム：他のPCから開く ===== */
+.share-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-bottom: 8px; }
+.share-box { border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 14px; background: #fcfbff; }
+.share-box.ok { border-color: #bfe3d6; background: #f3fbf7; }
+.share-box p { margin: 4px 0; }
+.share-box ul { margin: 4px 0 2px; padding-left: 1.2em; }
+.share-ok { color: #0b6b5b; font-weight: 700; }

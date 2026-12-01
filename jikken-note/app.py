@@ -14,6 +14,7 @@ import secrets
 import unicodedata
 import os
 import socket
+import subprocess
 import shutil
 import sqlite3
 import sys
@@ -33,6 +34,7 @@ STATIC = os.path.join(BASE, "static")
 DATA_DIR = os.path.join(BASE, "data")
 DB_PATH = os.path.join(DATA_DIR, "notebook.db")
 PASSWORD_FILE = os.path.join(DATA_DIR, "password.txt")
+LOGIN_DAYS = 400     # 合言葉を入れたPCで、入力不要にしておく日数（開くたびにここから数え直す）
 SECRET_FILE = os.path.join(DATA_DIR, "secret.txt")
 COOKIE = "jn_auth"
 
@@ -50,7 +52,7 @@ button{font:inherit;font-size:16px;margin-top:14px;width:100%;padding:10px;borde
 <p>合言葉を入力してください</p>
 <input type="password" id="pw" autocomplete="current-password" autofocus>
 <button type="submit">開く</button><div class="err" id="err"></div>
-<div class="note">合言葉は、このツールを管理している人に聞いてください。<br>一度入力すると、このPCでは30日間入力不要です。</div>
+<div class="note">合言葉は、このツールを管理している人に聞いてください。<br>一度入力すると、このPCでは次から入力不要です（400日間開かなかったときだけ、もう一度入力）。</div>
 </form><script>
 document.getElementById('f').onsubmit=async e=>{e.preventDefault();
  const err=document.getElementById('err');err.textContent='確認中…';
@@ -120,7 +122,50 @@ def lan_addresses():
     except Exception:
         pass
     ips.discard("127.0.0.1")
+    # Tailscale のアドレス（100.64.0.0/10）は「研究室の外から」の方に出すので、ここには入れない
+    ips = {ip for ip in ips if not (ip.startswith("100.") and 64 <= int(ip.split(".")[1]) <= 127)}
     return [f"http://{h}:{PORT}/" for h in names + sorted(ips)]
+
+
+_ts_cache = {"t": 0, "v": []}
+
+
+def tailscale_addresses():
+    """Tailscale でつながっているときの、外からも開けるアドレス（名前 → IP の順）。入っていなければ空"""
+    import time
+    if time.time() - _ts_cache["t"] < 60:
+        return _ts_cache["v"]
+    out = []
+    exe = None
+    for c in ("tailscale", os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Tailscale", "tailscale.exe")):
+        if shutil.which(c) or os.path.isfile(c):
+            exe = c
+            break
+    if exe:
+        try:
+            r = subprocess.run([exe, "status", "--json"], capture_output=True, timeout=4,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            st = json.loads(r.stdout.decode("utf-8", "replace") or "{}")
+            me = st.get("Self") or {}
+            name = (me.get("DNSName") or "").rstrip(".")
+            if name:
+                out.append(f"http://{name}:{PORT}/")
+            for ip in me.get("TailscaleIPs") or []:
+                if ":" not in ip:
+                    out.append(f"http://{ip}:{PORT}/")
+        except Exception:
+            pass
+    if not out:   # コマンドが使えなくても、100.64.0.0/10 のIPがあれば Tailscale
+        try:
+            for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+                a = [int(x) for x in info[4][0].split(".")]
+                if a[0] == 100 and 64 <= a[1] <= 127:
+                    out.append(f"http://{info[4][0]}:{PORT}/")
+        except Exception:
+            pass
+    out = list(dict.fromkeys(out))
+    _ts_cache.update(t=time.time(), v=out)
+    return out
 
 
 def now():
@@ -313,6 +358,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", MIME.get(os.path.splitext(full)[1], "application/octet-stream"))
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        if getattr(self, "_renew_cookie", False):   # 画面を開くたびに、ログインの期限を延ばす
+            self.send_header("Set-Cookie", self.login_cookie())
         self.end_headers()
         self.wfile.write(body)
 
@@ -361,7 +408,7 @@ class Handler(BaseHTTPRequestHandler):
         if PASSWORD and same(typed, PASSWORD):
             out = b'{"ok": true}'
             self.send_response(200)
-            self.send_header("Set-Cookie", f"{COOKIE}={auth_token()}; Max-Age=2592000; Path=/; HttpOnly; SameSite=Lax")
+            self.send_header("Set-Cookie", self.login_cookie())
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(out)))
             self.end_headers()
@@ -370,6 +417,16 @@ class Handler(BaseHTTPRequestHandler):
             why = "（かな・漢字が入っていました。半角英数字に切り替えて入力）" if not pw_ok(typed) else ""
             print(f"[{datetime.now():%H:%M}] {self.client_address[0]} から合言葉が違うログインがありました{why}")
             self.send_json({"error": "合言葉が違います"}, 403)
+
+    def login_cookie(self):
+        return f"{COOKIE}={auth_token()}; Max-Age={LOGIN_DAYS * 86400}; Path=/; HttpOnly; SameSite=Lax"
+
+    def cookie_authed(self):
+        for part in (self.headers.get("Cookie") or "").split(";"):
+            k, _, v = part.strip().partition("=")
+            if k == COOKIE and same(v, auth_token()):
+                return True
+        return False
 
     def shortcut(self):
         host = self.headers.get("Host") or f"{HOST}:{PORT}"
@@ -388,11 +445,13 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------- routes ----------
     def do_GET(self):
+        self._renew_cookie = False   # 同じ接続で前のリクエストの値が残らないように
         if not self.auth_ok():
             return
         u, p = self.parts()
         if u.path == "/shortcut.url":
             return self.shortcut()
+        self._renew_cookie = u.path in ("/", "/index.html") and bool(PASSWORD) and not self.is_local() and self.cookie_authed()
         if not p or p[0] != "api":
             return self.serve_static(u.path)
         try:
@@ -450,7 +509,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"db": DB_PATH, "backup_dir": BACKUP_DIR, "share": SHARE,
                                        "local": self.is_local(), "password": bool(PASSWORD), "version": app_version(),
                                        "warn": location_warning() if self.is_local() else "",
-                                       "addresses": lan_addresses() if SHARE else []})
+                                       "addresses": lan_addresses() if SHARE else [],
+                                       "tailscale": tailscale_addresses() if SHARE else [],
+                                       "host": self.headers.get("Host") or ""})
             self.send_json({"error": "not found"}, 404)
         except Exception as e:  # noqa
             self.send_json({"error": str(e)}, 500)
@@ -719,6 +780,11 @@ def main():
         print(" 他のPCからは、次のどれかのアドレスをブラウザで開いてください:")
         for a in lan_addresses():
             print("   ", a)
+        ts = tailscale_addresses()
+        if ts:
+            print(" 研究室の外からは（Tailscale を起動したPCで）:")
+            for a in ts:
+                print("   ", a)
         print(" 合言葉:", "あり" if PASSWORD else "なし")
         print(" ※Windowsの「アクセスを許可しますか」が出たら「許可」を押してください")
     print(" 終了するときは、この画面を閉じてください")

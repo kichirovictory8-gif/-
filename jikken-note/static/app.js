@@ -76,7 +76,7 @@ function countBlanks(doc) {
   };
   const blocks = doc.blocks.filter(b => b.print !== false);
   walk(blocks); walk(doc.title);
-  for (const b of blocks) if ((b.type === 'materials' && (b.n === '' || b.n == null)) || (b.type === 'dilution' && (b.conc === '' || b.conc == null))) c++;
+  for (const b of blocks) if ((b.type === 'materials' && (b.n === '' || b.n == null)) || (b.type === 'dilution' && (b.conc === '' || b.conc == null)) || (b.type === 'mastermix' && (b.n === '' || b.n == null))) c++;
   for (const b of blocks) if (b.type === 'gibson') {
     for (const f of b.frags || []) for (const k of ['bp', 'conc']) if (f[k] === '' || f[k] == null) c++;
     if (b.mm && b.mm_show !== false && (b.mm.n === '' || b.mm.n == null)) c++;
@@ -519,20 +519,30 @@ function fmtAmt(ng, suffix = '') {
 function dilCompute(b) {
   const cu = AMT_UNITS[String(b.conc_unit || 'ng/uL').split('/')[0]] || 1;
   const c0 = num(b.conc) * cu;                     // ng/uL
-  const v = num(b.per_rxn), make = num(b.make), fdef = num(b.factor);
+  const v = num(b.per_rxn), make = num(b.make), takeDef = num(b.take);
+  const R = b.rows || [];
+  let fdef = num(b.factor);
+  // 最終濃度で決める：段ごとに決めた倍率を除いた残りを、ほかの段で同じ倍率に分ける
+  if (b.by === 'final') {
+    const cf = num(b.final) * (AMT_UNITS[String(b.final_unit || b.conc_unit || 'ng/uL').split('/')[0]] || 1);
+    const fixed = R.filter(r => !isNaN(num(r.f))), P = fixed.reduce((t, r) => t * num(r.f), 1), m = R.length - fixed.length;
+    fdef = m > 0 && c0 > 0 && cf > 0 ? Math.pow(c0 / cf / P, 1 / m) : NaN;
+  }
+  const byTake = b.vol_by === 'take';
   const rows = [];
   let c = c0, total = 1;
-  (b.rows || []).forEach((r, k) => {
+  R.forEach((r, k) => {
     const f = isNaN(num(r.f)) ? fdef : num(r.f);
     total *= f;
     c = c / f;
-    const mk = isNaN(num(r.make)) ? make : num(r.make);   // この段だけ作製量を変えられる
-    const take = mk / f;
+    let mk, take;
+    if (byTake) { take = isNaN(num(r.take)) ? takeDef : num(r.take); mk = take * f; }   // 前の液から取る量で決める（作製量＝取る量×倍率）
+    else { mk = isNaN(num(r.make)) ? make : num(r.make); take = mk / f; }               // この段だけ作製量を変えられる
     rows.push({ k, f, total, c, amt: c * v, make: mk, take, dil: mk - take, note: r.note || '' });
   });
   // 次の段に取られる量と反応に使う量を引いても液が残るか
   rows.forEach((r, k) => { const nx = rows[k + 1]; r.short = (nx && !isNaN(nx.take) ? nx.take : 0) + (isNaN(v) ? 0 : v) > r.make + 1e-9; });
-  return { c0, v, make, rows };
+  return { c0, v, make, rows, fdef };
 }
 function renderDilution(b, bp, ctx) {
   const d = dilCompute(b);
@@ -558,14 +568,143 @@ function renderDilution(b, bp, ctx) {
   const table = `<table class="grid dil-t${hasNote ? '' : ' no-note'}" data-part="table"><tr class="hr"><td>No.</td><td>希釈</td><td>濃度</td><td>鋳型量<br>(1反応)</td><td>前の液</td><td>${dil}</td><td>作製量</td><td>メモ</td></tr>${rows}</table>`;
   return `<div class="dil">${head}${table}</div>` + (ctx.mode === 'fill' ? `<details class="fig-ed no-print"><summary>この表を編集（倍率・段数・作製量など）</summary>${dilEdHtml(b, bp)}</details>` : '');
 }
+// ---------- Master mix（ピペッティング表） ----------
+//   1反応あたりの量 × （反応数 ＋ 余剰）。「全体から他を引いた量」の行は、1反応の総容量からほかの行を引く
+//   濃度を書く行（Template など）は、ストック濃度と最終濃度のどちらかから、もう一方と量を計算できる
+const MM_UNITS = ['uL', 'mL'];
+const MM_CONC_UNITS = ['×', 'M', 'mM', 'uM', 'nM', 'mg/mL', 'ug/uL', 'ng/uL', 'pg/uL', 'U/uL', '%'];
+function mmCompute(b) {
+  const n = num(b.n), extra = num(b.extra);
+  const tu = VOL_UNITS[b.total_unit] ? b.total_unit : 'uL';
+  const total = num(b.total);
+  const toT = (v, u) => v * (VOL_UNITS[u] || VOL_UNITS.uL) / VOL_UNITS[tu];        // その行の単位 → 総容量の単位
+  const fromT = (v, u) => v * VOL_UNITS[tu] / (VOL_UNITS[u] || VOL_UNITS.uL);
+  const mult = isNaN(n) ? NaN : (b.extra_unit === 'pct' ? n * (1 + (isNaN(extra) ? 0 : extra) / 100) : n + (isNaN(extra) ? 0 : extra));
+  const rows = (b.rows || []).map(r => {
+    const o = { kind: r.kind === 'rest' ? 'rest' : 'calc', per1: NaN, final: NaN, auto: false };
+    if (o.kind === 'calc') {
+      o.per1 = num(r.per1);
+      // 量が空で、ストック濃度と最終濃度があれば量を計算（最終 × 総容量 ÷ ストック）
+      if (isNaN(o.per1) && r.conc && !isNaN(num(r.stock)) && num(r.stock) > 0 && !isNaN(num(r.final)) && !isNaN(total)) { o.per1 = fromT(num(r.final) * total / num(r.stock), r.unit); o.auto = true; }
+    }
+    return o;
+  });
+  const others = rows.reduce((t, o, j) => o.kind === 'calc' && !isNaN(o.per1) ? t + toT(o.per1, b.rows[j].unit) : t, 0);
+  rows.forEach((o, j) => {
+    const r = b.rows[j];
+    if (o.kind === 'rest') o.per1 = isNaN(total) ? NaN : Math.round(fromT(total - others, r.unit) * 1e6) / 1e6;
+    if (r.conc && !isNaN(num(r.stock)) && !isNaN(o.per1) && total > 0) o.final = num(r.stock) * toT(o.per1, r.unit) / total;   // 最終濃度（自動）
+    o.tot = o.per1 * mult;
+    o.neg = o.kind === 'rest' && o.per1 < 0;
+  });
+  const sum1 = rows.reduce((t, o, j) => isNaN(o.per1) ? t : t + toT(o.per1, b.rows[j].unit), 0);
+  return { n, mult, total, tu, rows, sum1, sumN: sum1 * mult, extra };
+}
+const mmExtraText = b => { const e = num(b.extra); return isNaN(e) || e === 0 ? '' : (b.extra_unit === 'pct' ? `余剰${fmtNum(e)}%` : `余剰${fmtNum(e)}反応分`); };
+function renderMasterMix(b, bp, ctx) {
+  const c = mmCompute(b);
+  const sub = { ...ctx, mode: ctx.mode === 'fill' ? 'print' : ctx.mode };
+  const cell = (v, u, w = '3em') => isNaN(v) ? `<span class="vf blank" style="min-width:${w}">&nbsp;</span>${esc(u)}` : `<span class="vf calc">${fmtNum(v)}</span>${esc(u)}`;
+  const nHtml = ctx.mode === 'fill'
+    ? `<input class="vin${b.n === '' || b.n == null ? ' empty' : ''}" data-num="1" data-path="${bp}.n" data-key="${bp}.n" value="${esc(b.n ?? '')}" placeholder="数" style="width:3.5em">`
+    : (b.n !== '' && b.n != null ? `<span class="vf">${esc(b.n)}</span>` : '<span class="vf blank" style="min-width:3em">&nbsp;</span>');
+  const ex = mmExtraText(b);
+  const head = `<div class="mm-h">${inlineFmt(b.label || 'Master mix', sub)}（×${nHtml}反応${ex ? '＋' + esc(ex) : ''}、1反応 ${esc(fmtNum(c.total))} ${esc(c.tu)}）</div>`;
+  const anyConc = (b.rows || []).some(r => r.conc);
+  let rows = '';
+  (b.rows || []).forEach((r, j) => {
+    const o = c.rows[j];
+    const conc = anyConc ? `<td class="lft">${r.conc ? `${isNaN(num(r.stock)) ? '<span class="vf blank" style="min-width:2em">&nbsp;</span>' : esc(fmtNum(num(r.stock)))}${esc(r.stock_unit || '')} → ${isNaN(o.final) ? (isNaN(num(r.final)) ? '' : esc(fmtNum(num(r.final))) + esc(r.stock_unit || '')) : esc(fmtNum(o.final)) + esc(r.stock_unit || '')}` : ''}</td>` : '';
+    rows += `<tr><td class="lft">${inlineFmt(r.name || '', sub)}</td><td class="num">${cell(o.per1, r.unit || 'uL', '2em')}</td><td class="num">${cell(o.tot, r.unit || 'uL')}</td>${conc}</tr>`;
+  });
+  rows += `<tr class="tot"><td class="lft">Total</td><td class="num">${esc(fmtNum(c.sum1))} ${esc(c.tu)}</td><td class="num">${isNaN(c.sumN) ? cell(NaN, c.tu) : esc(fmtNum(c.sumN)) + ' ' + esc(c.tu)}</td>${anyConc ? '<td></td>' : ''}</tr>`;
+  return `<div class="mm">${head}<table class="grid mm-t"><tr class="hr"><td>試薬</td><td>1反応</td><td>×${isNaN(c.mult) ? '□' : esc(fmtNum(c.mult))}</td>${anyConc ? '<td>ストック → 最終</td>' : ''}</tr>${rows}</table></div>`;
+}
+function mmEdHtml(b, bp) {
+  const c = mmCompute(b);
+  const box = (bind, val, ph, extra = '') => `<input type="text" data-bind="${bind}" value="${esc(val ?? '')}" placeholder="${esc(ph)}" ${extra}>`;
+  const sel = (bind, val, opts, cls = 'dil-u') => `<select data-bind="${bind}" class="${cls}">${opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${val === v ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`;
+  const fld = (label, body, hint = '') => `<div class="dil-f"><span class="dil-l">${label}</span><span class="dil-in">${body}</span>${hint ? `<span class="dil-hint">${hint}</span>` : ''}</div>`;
+  const rp = j => `${bp}.rows.${j}`;
+  const rowsHtml = (b.rows || []).map((r, j) => {
+    const o = c.rows[j];
+    const vol = r.kind === 'rest'
+      ? `<span class="mm-rest" data-mmc="rest-${j}">${isNaN(o.per1) ? '—' : esc(fmtNum(o.per1))}</span><span class="dil-u">${esc(r.unit || 'uL')}</span>`
+      : box(rp(j) + '.per1', r.per1, o.auto ? fmtNum(o.per1) : (r.conc ? '濃度から自動' : '量')) + sel(rp(j) + '.unit', r.unit || 'uL', MM_UNITS);
+    const conc = r.conc
+      ? `<span class="dil-in mm-conc">${box(rp(j) + '.stock', r.stock, 'ストック')}${sel(rp(j) + '.stock_unit', r.stock_unit || 'uM', MM_CONC_UNITS)}</span><span class="mm-to">→</span>
+         <span class="dil-in mm-conc">${box(rp(j) + '.final', r.final, isNaN(o.final) ? '最終濃度' : fmtNum(o.final), `data-mmc-ph="fin-${j}"`)}<span class="dil-u">${esc(r.stock_unit || 'uM')}</span></span>
+         <button type="button" class="mm-mini" data-act="mmconc" data-path="${bp}.rows" data-j="${j}" title="濃度の欄を消す" aria-label="濃度の欄を消す">×</button>`
+      : `<button type="button" class="mm-addconc" data-act="mmconc" data-path="${bp}.rows" data-j="${j}" title="ストック濃度と最終濃度を書く（量を濃度から計算することもできます）">＋濃度</button>`;
+    return `<div class="mm-row${o.neg ? ' neg' : ''}">
+      <div class="mm-c mm-name"><span class="mm-cap">試薬</span>${box(rp(j) + '.name', r.name, '試薬名')}</div>
+      <div class="mm-c mm-vol"><span class="mm-cap">1反応あたりの容量</span><span class="dil-in">${sel(rp(j) + '.kind', r.kind === 'rest' ? 'rest' : 'calc', [['calc', '量'], ['rest', '全体−他']], 'mm-kind')}${vol}</span></div>
+      <div class="mm-c mm-cc"><span class="mm-cap">ストック濃度 → 最終濃度</span><span class="mm-ccin">${conc}</span></div>
+      <div class="mm-c mm-tot"><span class="mm-cap">合計</span><b data-mmc="tot-${j}">${isNaN(o.tot) ? '—' : esc(fmtNum(o.tot)) + ' ' + esc(r.unit || 'uL')}</b></div>
+      <div class="mm-c mm-act"><button type="button" class="mm-ic" data-act="mmdown" data-path="${bp}.rows" data-j="${j}" title="1つ下へ" aria-label="1つ下へ" ${j === b.rows.length - 1 ? 'disabled' : ''}>↓</button><button type="button" class="mm-ic" data-act="mmdup" data-path="${bp}.rows" data-j="${j}" title="複製" aria-label="複製">⧉</button><button type="button" class="mm-ic del" data-act="mmdel" data-path="${bp}.rows" data-j="${j}" title="削除" aria-label="削除">🗑</button></div>
+    </div>`;
+  }).join('');
+  return `<div class="mm-ed" data-mmbp="${bp}">
+    <div class="dil-card mm-cond">
+      <div class="dil-card-h"><span aria-hidden="true">✏️</span> 反応条件</div>
+      <div class="dil-grid">
+        ${fld('見出し', box(bp + '.label', b.label, 'Master mix'))}
+        ${fld('反応数', box(bp + '.n', b.n, '空欄＝毎回入力'), '空欄にすると、記録を書くときに毎回入力')}
+        ${fld('1反応あたりの総容量', box(bp + '.total', b.total, '10') + sel(bp + '.total_unit', VOL_UNITS[b.total_unit] ? b.total_unit : 'uL', MM_UNITS))}
+        ${fld('余剰分', box(bp + '.extra', b.extra, '1') + sel(bp + '.extra_unit', b.extra_unit === 'pct' ? 'pct' : 'rxn', [['rxn', '＋反応'], ['pct', '％']]), 'ピペットのロスに備えて多めに作る量')}
+      </div>
+    </div>
+    <div class="dil-card mm-table">
+      <div class="dil-card-h"><span aria-hidden="true">🧪</span> ピペッティング表<span class="mm-sub" data-mmc="sub">${esc(mmSubText(b, c))}</span></div>
+      <div class="mm-list">
+        <div class="mm-row mm-head"><div class="mm-c mm-name">試薬</div><div class="mm-c mm-vol">1反応あたりの容量</div><div class="mm-c mm-cc">ストック濃度 → 最終濃度</div><div class="mm-c mm-tot">合計</div><div class="mm-c mm-act"></div></div>
+        ${rowsHtml}
+        <button type="button" class="mm-add" data-act="mmadd" data-path="${bp}.rows">＋ 試薬を追加</button>
+        <div class="mm-row mm-foot"><div class="mm-c mm-name">合計</div><div class="mm-c mm-vol" data-mmc="sum1">${esc(fmtNum(c.sum1))} ${esc(c.tu)}</div><div class="mm-c mm-cc"></div><div class="mm-c mm-tot" data-mmc="sumN">${isNaN(c.sumN) ? '—' : esc(fmtNum(c.sumN)) + ' ' + esc(c.tu)}</div><div class="mm-c mm-act"></div></div>
+        <div class="mm-warn" data-mmc="warn">${mmWarnHtml(b, c)}</div>
+      </div>
+    </div>
+  </div>`;
+}
+function mmSubText(b, c) {
+  const ex = mmExtraText(b);
+  return `${isNaN(c.n) ? '反応数は記録を書くときに入力' : fmtNum(c.n) + '反応'}${ex ? ' · ＋' + ex : ''}${isNaN(c.mult) ? '' : ' · ×' + fmtNum(c.mult) + ' で計算'}`;
+}
+function mmWarnHtml(b, c) {
+  if (c.rows.some(o => o.neg)) return '⚠ ほかの試薬の合計が、1反応あたりの総容量を超えています（「全体−他」がマイナス）。';
+  if (!c.rows.some(o => o.kind === 'rest') && !isNaN(c.total) && Math.abs(c.sum1 - c.total) > 1e-6) return `ℹ 試薬の合計（${fmtNum(c.sum1)} ${c.tu}）が総容量（${fmtNum(c.total)} ${c.tu}）と違います。水などの行を「全体−他」にすると、自動で合わせられます。`;
+  return '';
+}
+// 入力するたびに、計算した所だけ描き直す（入力欄はそのまま）
+function refreshMM(root, doc, t) {
+  const w = t.closest && t.closest('[data-mmbp]');
+  if (!w) return;
+  const b = getPath(doc, w.dataset.mmbp);
+  if (!b) return;
+  const c = mmCompute(b);
+  const set = (k, v) => { const e = w.querySelector(`[data-mmc="${k}"]`); if (e) e.textContent = v; };
+  c.rows.forEach((o, j) => {
+    const u = b.rows[j].unit || 'uL';
+    set('tot-' + j, isNaN(o.tot) ? '—' : `${fmtNum(o.tot)} ${u}`);
+    set('rest-' + j, isNaN(o.per1) ? '—' : fmtNum(o.per1));
+    const fe = w.querySelector(`[data-mmc-ph="fin-${j}"]`); if (fe) fe.placeholder = isNaN(o.final) ? '最終濃度' : fmtNum(o.final);
+    const pe = w.querySelector(`input[data-bind="${w.dataset.mmbp}.rows.${j}.per1"]`); if (pe && o.auto) pe.placeholder = fmtNum(o.per1);
+    const row = w.querySelectorAll('.mm-row:not(.mm-head):not(.mm-foot)')[j]; if (row) row.classList.toggle('neg', !!o.neg);
+  });
+  set('sum1', `${fmtNum(c.sum1)} ${c.tu}`);
+  set('sumN', isNaN(c.sumN) ? '—' : `${fmtNum(c.sumN)} ${c.tu}`);
+  set('sub', mmSubText(b, c));
+  set('warn', mmWarnHtml(b, c));
+}
 // ---------- 段階希釈：編集欄（印刷の様式とは別。見やすさ優先） ----------
 //   左＝入力、右＝結果（入力するとすぐ変わる）、下＝チューブの並び。段ごとの設定はたたんでおく
+const dilSeg = (bind, val, opts) => `<span class="seg">${opts.map(([v, l]) => `<label><input type="radio" name="${bind}" data-bind="${bind}" data-rerender="1" value="${v}" ${val === v ? 'checked' : ''}><span>${l}</span></label>`).join('')}</span>`;
 function dilEdHtml(b, bp) {
   const fld = (label, body, hint = '') => `<div class="dil-f"><span class="dil-l">${label}</span><span class="dil-in">${body}</span>${hint ? `<span class="dil-hint">${hint}</span>` : ''}</div>`;
   const box = (bind, val, ph, extra = '') => `<input type="text" data-bind="${bind}" value="${esc(val ?? '')}" placeholder="${esc(ph)}" ${extra}>`;
   const unit = t => `<span class="dil-u">${t}</span>`;
   const n = (b.rows || []).length;
-  const custom = (b.rows || []).some(r => r.f !== '' && r.f != null || r.make !== '' && r.make != null || r.note);
+  const custom = (b.rows || []).some(r => r.f !== '' && r.f != null || r.make !== '' && r.make != null || r.take !== '' && r.take != null || r.note);
   return `<div class="dil-ed" data-dilbp="${bp}">
     <div class="dil-cols">
       <div class="dil-card dil-input">
@@ -575,9 +714,15 @@ function dilEdHtml(b, bp) {
           ${fld('名前（任意）', box(bp + '.name', b.name, '例：pUC19'))}
           ${fld('原液の濃度', box(bp + '.conc', b.conc, '空欄＝毎回入力') + `<select data-bind="${bp}.conc_unit" class="dil-u">${['ug/uL', 'ng/uL', 'pg/uL', 'fg/uL'].map(u => `<option ${(b.conc_unit || 'ng/uL') === u ? 'selected' : ''}>${u}</option>`).join('')}</select>`, '空欄にすると、記録を書くときに毎回入力')}
           ${fld('1反応に使う量', box(bp + '.per_rxn', b.per_rxn, '1') + unit('uL'))}
-          ${fld('1段あたりの希釈', unit('1 :') + box(bp + '.factor', b.factor, '10'), '例：10 → 10倍ずつ薄める')}
+          <div class="dil-f dil-wide"><span class="dil-l">薄め方の決め方</span>${dilSeg(bp + '.by', b.by === 'final' ? 'final' : 'factor', [['factor', '1段あたりの希釈で'], ['final', '最終濃度で']])}</div>
+          ${b.by === 'final'
+            ? fld('最終濃度（最後の段）', box(bp + '.final', b.final, '例 0.01') + `<select data-bind="${bp}.final_unit" class="dil-u">${['ug/uL', 'ng/uL', 'pg/uL', 'fg/uL'].map(u => `<option ${(b.final_unit || b.conc_unit || 'ng/uL') === u ? 'selected' : ''}>${u}</option>`).join('')}</select>`, '1段あたりの倍率は自動で決まります（右の「結果」）')
+            : fld('1段あたりの希釈', unit('1 :') + box(bp + '.factor', b.factor, '10'), '例：10 → 10倍ずつ薄める')}
           ${fld('段数', `<button type="button" class="dil-step" data-dilstep="-1" aria-label="1段へらす">−</button><input type="number" min="0" max="20" data-bind="${bp}.steps" data-num="1" data-resize="1" value="${n}" class="dil-n"><button type="button" class="dil-step" data-dilstep="1" aria-label="1段ふやす">＋</button>`)}
-          ${fld('各チューブの作製量', box(bp + '.make', b.make, '100') + unit('uL'))}
+          <div class="dil-f dil-wide"><span class="dil-l">液量の決め方</span>${dilSeg(bp + '.vol_by', b.vol_by === 'take' ? 'take' : 'make', [['make', '各チューブの作製量で'], ['take', '前の液から取る量で']])}</div>
+          ${b.vol_by === 'take'
+            ? fld('前の液（1段目は原液）から取る量', box(bp + '.take', b.take, '例 2') + unit('uL'), '作製量は「取る量 × 倍率」で自動で決まります')
+            : fld('各チューブの作製量', box(bp + '.make', b.make, '100') + unit('uL'))}
           ${fld('希釈液', box(bp + '.diluent', b.diluent, '1/10TE'))}
         </div>
         <div class="dil-opts">
@@ -592,8 +737,8 @@ function dilEdHtml(b, bp) {
     </div>
     <div class="dil-card dil-tubes-card"><div class="dil-card-h"><span aria-hidden="true">🧪</span> チューブの並び</div><div class="dil-live-tubes">${dilTubesHtml(b)}</div></div>
     <details class="dil-steps"${custom ? ' open' : ''}><summary>段ごとに変える（倍率・作製量・メモ）<span class="muted">― ふだんは空欄のままでOK（空欄＝上の共通の値）</span></summary>
-      <table class="ed dil-st"><tr><th>段</th><th>倍率</th><th>作製量 uL</th><th>メモ（レーン番号など）</th></tr>
-      ${(b.rows || []).map((r, k) => `<tr><td class="dil-no">${dilNo(b, k)}</td><td>${inp(`${bp}.rows.${k}.f`, r.f, b.factor || '10', '70px')}</td><td>${inp(`${bp}.rows.${k}.make`, r.make, b.make || '100', '70px')}</td><td>${inp(`${bp}.rows.${k}.note`, r.note, '例：レーン2')}</td></tr>`).join('')}</table>
+      <table class="ed dil-st"><tr><th>段</th><th>倍率</th><th>${b.vol_by === 'take' ? '取る量 uL' : '作製量 uL'}</th><th>メモ（レーン番号など）</th></tr>
+      ${(() => { const fd = dilCompute(b).fdef, fph = b.by === 'final' ? (isNaN(fd) ? '自動' : fmtNum(fd)) : (b.factor || '10'); return (b.rows || []).map((r, k) => `<tr><td class="dil-no">${dilNo(b, k)}</td><td>${inp(`${bp}.rows.${k}.f`, r.f, fph, '70px')}</td><td>${b.vol_by === 'take' ? inp(`${bp}.rows.${k}.take`, r.take, b.take || '2', '70px') : inp(`${bp}.rows.${k}.make`, r.make, b.make || '100', '70px')}</td><td>${inp(`${bp}.rows.${k}.note`, r.note, '例：レーン2')}</td></tr>`).join(''); })()}</table>
     </details>
   </div>`;
 }
@@ -609,6 +754,8 @@ function dilSummaryHtml(b) {
   let h = '';
   h += item('最終濃度', isNaN(d.c0) ? '<span class="dil-wait">原液の濃度を入れると出ます</span>' : esc(fmtAmt(last.c, '/uL')), `原液の 1/${esc(fmtNum(last.total))}（${rows.length}段）`);
   if (!isNaN(d.v) && !isNaN(d.c0)) h += item('1反応あたりの鋳型量（最後の段）', esc(fmtAmt(last.amt)));
+  if (b.by === 'final') h += item('1段あたりの希釈（自動）', isNaN(d.fdef) ? '<span class="dil-wait">原液の濃度と最終濃度を入れると出ます</span>' : `1 : ${esc(fmtNum(d.fdef))}`, isNaN(d.fdef) ? '' : 'ちょうど割り切れないときは小数になります');
+  if (b.vol_by === 'take' && rows.every(r => r.make === rows[0].make) && !isNaN(rows[0].make)) h += item('各チューブの作製量（自動）', `${esc(fmtNum(rows[0].make))} uL`);
   h += item('1段あたり（前の液 ＋ 希釈液）', same && !isNaN(rows[0].take) ? `${esc(fmtNum(rows[0].take))} ＋ ${esc(fmtNum(rows[0].dil))} uL` : '段ごとに違います', same ? '' : '下の「チューブの並び」で確認');
   h += item(`必要な${esc(b.diluent || '希釈液')}の合計`, `${esc(fmtNum(sumDil))} uL`, '少し多めに用意すると安心');
   h += short.length
@@ -830,6 +977,7 @@ function blockInner(b, i, ctx, link = {}) {
     case 'pagebreak': return '<div class="pbreak"><span>改ページ（印刷ではここで次のページへ）</span></div>';
     case 'gel': return renderGel(b, bp, ctx);
     case 'dilution': return renderDilution(b, bp, ctx);
+    case 'mastermix': return renderMasterMix(b, bp, ctx);
     case 'gibson': return renderGibson(b, bp, ctx);
   }
   return '';
@@ -1013,12 +1161,12 @@ function openTaigen(text, onApply) {
 // ブロック編集画面（プロトコル編集・記録の「全体を編集」で共用）
 // ============================================================
 const BLOCK_TYPES = {
-  heading: '見出し', steps: '操作手順（↓自動）', text: '文章', materials: '試薬と量（自動計算）', table: '表', pcr: 'PCR条件', image: '画像', tubes: 'チューブ配置図', gel: '泳動画像（レーン名）', dilution: '鋳型DNA・段階希釈', gibson: 'Gibson', pagebreak: '改ページ',
+  heading: '見出し', steps: '操作手順（↓自動）', text: '文章', materials: '試薬と量（自動計算）', mastermix: 'Master mix', table: '表', pcr: 'PCR条件', image: '画像', tubes: 'チューブ配置図', gel: '泳動画像（レーン名）', dilution: '鋳型DNA・段階希釈', gibson: 'Gibson', pagebreak: '改ページ',
 };
 // ブロックの種類のまとまり（追加メニューの並び）と、色分け
 const BLOCK_GROUPS = [
   ['文字', ['heading', 'text', 'steps']],
-  ['試薬・条件', ['materials', 'pcr', 'dilution', 'gibson']],
+  ['試薬・条件', ['materials', 'mastermix', 'pcr', 'dilution', 'gibson']],
   ['図・表', ['table', 'image', 'tubes', 'gel']],
   ['その他', ['pagebreak']],
 ];
@@ -1026,7 +1174,7 @@ const BLOCK_CAT = {};
 BLOCK_GROUPS.forEach(([, ks], gi) => ks.forEach(k => { BLOCK_CAT[k] = gi; }));
 const BLOCK_DESC = {
   heading: '【準備】のような見出し', text: '説明・試薬と量などを自由に書く', steps: '1行ごとに下向きの矢印でつなぐ手順',
-  materials: '試薬と量。作る量を変えると自動で計算', pcr: 'PCR の温度・時間・サイクル', dilution: '鋳型DNA・段階希釈の表', gibson: 'Gibson Assembly の量の計算',
+  materials: '試薬と量。作る量を変えると自動で計算', mastermix: '反応数と1反応の量から、まとめて作る量を計算（ピペッティング表）', pcr: 'PCR の温度・時間・サイクル', dilution: '鋳型DNA・段階希釈の表', gibson: 'Gibson Assembly の量の計算',
   table: '自由な表', image: '画像を貼る', tubes: 'チューブの並びの図', gel: '電気泳動の画像とレーン名', pagebreak: 'ここで次のページへ',
 };
 function addMenuHtml(at, first) {
@@ -1052,6 +1200,12 @@ function newBlock(type) {
     case 'image': return { type, src: '', width: 100 };
     case 'pagebreak': return { type };
     case 'gibson': return { type, label: 'Gibson assembly', note: '', vec_mass: '50', ratio: '1', max: '5', mult: '1', water: 'stMilliQ', control: true, mm_show: true, mm: DEFAULT_GIB_MM(), frags: [{ name: '', bp: '', conc: '' }, { name: '', bp: '', conc: '', ratio: '' }] };
+    case 'mastermix': return { type, label: 'Master mix', n: '', total: '10', total_unit: 'uL', extra: '1', extra_unit: 'rxn', rows: [
+      { name: '10× Buffer', kind: 'calc', per1: '1', unit: 'uL' }, { name: 'dNTPs (2 mM each)', kind: 'calc', per1: '1', unit: 'uL' },
+      { name: 'Forward primer', kind: 'calc', per1: '0.3', unit: 'uL' }, { name: 'Reverse primer', kind: 'calc', per1: '0.3', unit: 'uL' },
+      { name: 'DNA polymerase', kind: 'calc', per1: '0.2', unit: 'uL' },
+      { name: 'Template', kind: 'calc', per1: '', unit: 'uL', conc: true, stock: '', stock_unit: 'ng/uL', final: '', final_unit: 'ng/uL' },
+      { name: 'stMilliQ', kind: 'rest', per1: '', unit: 'uL' }] };
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };
     case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
@@ -1403,6 +1557,7 @@ function blockEditorHtml(b, i, n) {
     case 'pagebreak': body = '<div class="muted">印刷するとき、ここで必ず次のページに送ります。それ以外の場所は、項目や画像の途中で切れないように自動で分けます。</div>'; break;
     case 'gel': body = gelEdHtml(b, bp); break;
     case 'dilution': body = dilEdHtml(b, bp); break;
+    case 'mastermix': body = mmEdHtml(b, bp); break;
     case 'gibson': body = gibEdHtml(b, bp); break;
     case 'image':
       body = `<div class="imgdrop" data-imgdrop="${i}">${b.src ? `<img src="${b.src}" alt="">` : ''}<span>ここに画像をドラッグ＆ドロップ（TIFF・PNG・JPEG など）</span></div>
@@ -1452,6 +1607,7 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
     if (!t.dataset.bind) return;
     applyBind(doc, t);
     refreshDil(el, doc, t);
+    refreshMM(el, doc, t);
     if (t.dataset.bind === 'kana' && e.type === 'input') doc.kana_manual = !!t.value.trim();   // 自分で直したら自動で上書きしない（空にすると自動に戻る）
     if (t.dataset.live) { refreshGelPreview(el, doc, t); bindGelDrag(el, doc, () => { render(); onChange(); }); }
     if (e.type === 'change' && (t.tagName === 'SELECT' || t.dataset.resize || t.dataset.live || t.dataset.rerender)) render();
@@ -1473,6 +1629,11 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
     else if (a === 'unbeside') delete B[i].beside;
     else if (a === 'unw') delete B[i].w;
     else if (a === 'rowadd') getPath(doc, t.dataset.path).push({ name: '', kind: 'calc', per1: '', unit: 'uL', note: '' });
+    else if (a === 'mmadd') { const arr = getPath(doc, t.dataset.path), k = arr.findIndex(r => r.kind === 'rest'); arr.splice(k < 0 ? arr.length : k, 0, { name: '', kind: 'calc', per1: '', unit: 'uL' }); }   // 「全体−他」の行（水など）より上に足す
+    else if (a === 'mmdel') { const arr = getPath(doc, t.dataset.path); if (!confirm(`「${arr[+t.dataset.j].name || 'この試薬'}」の行を消しますか？`)) return; arr.splice(+t.dataset.j, 1); }
+    else if (a === 'mmdown') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; if (j < arr.length - 1) [arr[j + 1], arr[j]] = [arr[j], arr[j + 1]]; }
+    else if (a === 'mmdup') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; arr.splice(j + 1, 0, clone(arr[j])); }
+    else if (a === 'mmconc') { const r = getPath(doc, t.dataset.path)[+t.dataset.j]; r.conc = !r.conc; if (r.conc) { r.stock_unit = r.stock_unit || 'uM'; r.final_unit = r.stock_unit; } }
     else if (a === 'pcradd') getPath(doc, t.dataset.path).push({ t: '', d: '' });
     else if (a === 'rowdel') getPath(doc, t.dataset.path).splice(+t.dataset.j, 1);
     else if (a === 'rowup') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; if (j > 0) [arr[j - 1], arr[j]] = [arr[j], arr[j - 1]]; }
@@ -2878,9 +3039,25 @@ function go(h) { location.hash = h; }
 
 async function viewHome() {
   const [ps, rs, info] = await Promise.all([api.get('protocols'), api.get('records'), api.get('info')]);
-  const shareCard = info.share ? `<div class="card"><h3 style="margin-top:0">他のPCから開く（共有モードで起動中）</h3>
-      ${info.local ? `<p>同じ研究室のネットワークにつながったPCのブラウザで、次のどれかを開いてください（合言葉：${info.password ? 'あり。開くと「合言葉を入力してください」という画面が出るので、合言葉を入れて「開く」' : 'なし'}）。</p>
-      <ul>${info.addresses.map(a => `<li><code>${esc(a)}</code></li>`).join('')}</ul>` : '<p>このPCは、ツールを起動しているPCに接続しています。</p>'}
+  // 他のPCから開く：研究室のネットワーク（LAN）と、研究室の外（Tailscale）
+  const ts = info.tailscale || [];
+  const onTs = ts.some(u => { try { return new URL(u).host === info.host; } catch (e) { return false; } });
+  const pwNote = info.password ? '開くと「合言葉を入力してください」という画面が出るので、合言葉を入れて「開く」。一度入れたPCでは、次から入力不要です' : '合言葉なし';
+  const shareCard = info.share ? `<div class="card share-card"><h3 style="margin-top:0">他のPCから開く（共有モードで起動中）</h3>
+      ${info.local ? `
+        <div class="share-grid">
+          <div class="share-box"><b>🏫 研究室のネットワークから</b><p class="muted">同じWiFi・LANにつながったPCのブラウザで、次のどれかを開く</p>
+            <ul>${info.addresses.map(u => `<li><code>${esc(u)}</code></li>`).join('')}</ul></div>
+          <div class="share-box${ts.length ? ' ok' : ''}"><b>🌏 研究室の外から（Tailscale）</b>
+            ${ts.length ? `<p class="muted">Tailscale を起動したPCなら、自宅や学外からでも次のアドレスで開けます（研究室の中でも使えます）。<b>アイコンはこのアドレスで作るのがおすすめ</b>です。</p>
+              <ul>${ts.map(u => `<li><code>${esc(u)}</code></li>`).join('')}</ul>`
+            : '<p class="muted">このPCに Tailscale を入れてサインインすると、ここに研究室の外からも開けるアドレスが出ます（手順は README の「研究室の外から使う」）。</p>'}</div>
+        </div>
+        <p class="muted">合言葉：${pwNote}。<b>このPC（ツールを動かしているPC）の電源とツールが動いている間だけ</b>、他のPCから使えます。</p>`
+      : `<p>このPCは、ツールを起動しているPCに接続しています。</p>
+        ${ts.length && !onTs ? `<div class="share-box">🌏 <b>研究室の外からも使うには</b>：このPCに Tailscale を入れて起動し、次のアドレスを開いてから、そこで下の「アイコンをダウンロード」をやり直してください。
+          <ul>${ts.map(u => `<li><a href="${esc(u)}">${esc(u)}</a></li>`).join('')}</ul></div>` : ''}
+        ${onTs ? '<p class="share-ok">✓ いまは Tailscale のアドレスで開いています。ここでダウンロードしたアイコンは、研究室の外でも使えます（Tailscale を起動しておいてください）。</p>' : ''}`}
       <p><a class="btn" href="/shortcut.url" download>このPC用のアイコン（ショートカット）をダウンロード</a>
       <span class="muted">ダウンロードした「実験ノート印刷.url」をデスクトップに移すと、ダブルクリックで開けます。</span></p></div>` : '';
   $app.innerHTML = `<div class="home">

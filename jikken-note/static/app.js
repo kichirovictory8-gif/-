@@ -1152,7 +1152,7 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
   el.addEventListener('change', e => {
     const t = e.target;
     if (t.dataset.act !== 'img' || !t.files[0]) return;
-    setImage(+t.dataset.i, t.files[0]);
+    setImage(t.dataset.i, t.files[0]);
   });
   return { render };
 }
@@ -1552,7 +1552,7 @@ let imageDropHandler = null;
     hide();
     const files = [...e.dataTransfer.files];
     if (!files.length) return;
-    if (z && imageDropHandler && document.body.contains(z)) { imageDropHandler(+z.dataset.imgdrop, files[0]); return; }
+    if (z && imageDropHandler && document.body.contains(z)) { imageDropHandler(z.dataset.imgdrop, files[0]); return; }
     // プロトコルの管理画面では、画像（スクリーンショット）も文字を読み取って取り込む
     const onList = location.hash === '#/protocols';
     const docs = files.filter(f => onList || !isImageFile(f));
@@ -1578,7 +1578,7 @@ function resizeFig(b) {
     b.count = n;
     while (b.tubes.length < n) b.tubes.push({ mark: String(b.tubes.length + 1), name: '', kind: 's', vol: '' });
     b.tubes.length = n;
-  } else if (b.type === 'gel') {
+  } else if (b.type === 'gel' || (b.type === undefined && Array.isArray(b.lanes))) {   // 2枚目以降の泳動画像も
     const n = Math.max(1, Math.min(30, parseInt(b.count) || 1));
     const changed = n !== b.lanes.length;
     b.count = n;
@@ -1703,13 +1703,35 @@ function gelMixHtml(b, ctx) {
   const tot = total !== null && mix.length > 1 ? `<tr class="total"><td class="nm">　合計</td><td>：</td><td class="amt">${fmtNum(total)}${esc(unit)}</td></tr>` : '';
   return `<div class="gel-mix" data-part="mix">${b.mix_label !== '' ? `<div>〈${inlineFmt(b.mix_label ?? '泳動サンプル（1レーンあたり）', sub)}〉</div>` : ''}<table class="mat-t">${rows}${tot}</table></div>`;
 }
+// 泳動画像ブロックは画像を複数持てる。1枚目はブロック自身に、2枚目以降は b.more[] に入れる
+//   画像ごとの設定（画像・切り抜き・明るさ・レーン・目盛り・上のラベル・文字の大きさなど）
+const GEL_IMG_KEYS = ['src', 'nw', 'nh', 'width', 'crop', 'bright', 'contrast', 'count', 'unit', 'unit_pos', 'markers', 'lanes', 'groups', 'grp_caps', 'cap_names', 'cap_marks', 'mk_fs', 'lane_fs', 'name_fs', 'grp_fs', 'name_rot'];
+const newGelImg = (width = 48) => ({ src: '', nw: 0, nh: 0, width, crop: { t: 0, b: 0, l: 0, r: 0 }, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) });
+// [{ g: 画像の設定, p: そのパス }]（1枚目はブロック自身）
+function gelImages(b, bp) {
+  return [{ g: b, p: bp }, ...(Array.isArray(b.more) ? b.more : []).map((g, k) => ({ g, p: `${bp}.more.${k}` }))];
+}
+// 画像の並びを配列として書き換える（追加・削除・入れ替え）
+function editGelImages(b, fn) {
+  const list = [Object.fromEntries(GEL_IMG_KEYS.filter(k => b[k] !== undefined).map(k => [k, b[k]])), ...(Array.isArray(b.more) ? b.more : [])];
+  fn(list);
+  if (!list.length) list.push(newGelImg(80));
+  GEL_IMG_KEYS.forEach(k => { delete b[k]; });
+  Object.assign(b, list[0]);
+  if (list.length > 1) b.more = list.slice(1); else delete b.more;
+}
 function renderGel(b, bp, ctx) {
   const recipes = gelRecipeHtml(b, bp, ctx) + gelMixHtml(b, ctx);
   const head = (b.label ? `<div class="blk-h" data-part="h">【${inlineFmt(b.label, { ...ctx, mode: 'print' })}】${b.note ? `<span class="extra">${inlineFmt(b.note, { ...ctx, mode: 'print' })}</span>` : ''}</div>` : '') + (recipes ? `<div class="gel-recipes part-row">${recipes}</div>` : '');
-  if (!b.src) {
-    const ph = `<div class="gel-empty" data-part="img">（泳動画像なし）</div>`;
-    return head + ph + (ctx.mode === 'fill' ? `<details class="fig-ed no-print" open><summary>この図を編集（画像・レーン名など）</summary>${gelEdHtml(b, bp)}</details>` : '');
-  }
+  const ed = ctx.mode === 'fill' ? `<details class="fig-ed no-print" open><summary>この図を編集（画像・レーン名など）</summary>${gelEdHtml(b, bp)}</details>` : '';
+  const figs = gelImages(b, bp).filter(x => x.g.src);
+  if (!figs.length) return head + `<div class="gel-empty" data-part="img">（泳動画像なし）</div>` + ed;
+  if (figs.length === 1) return head + gelFigHtml(figs[0].g, ctx, ' data-part="img"') + ed;
+  // 2枚以上：入るだけ横に並べ、入らなければ次の行へ
+  return head + `<div class="gel-multi" data-part="img">${figs.map(x => gelFigHtml(x.g, ctx)).join('')}</div>` + ed;
+}
+// 泳動画像1枚分（レーン名・目盛り・上のラベル付き）
+function gelFigHtml(b, ctx, attr = '') {
   const pc = v => Math.max(40, Math.min(250, num(v) || 100)) / 100;   // 文字の大きさ（%）
   const mks = (b.markers || []).filter(m => m.label);
   // 目盛りの列：ラベル＋目盛り線が入る幅（目盛りの文字の大きさに合わせて広がる）。単位は同じ列の上（または下）
@@ -1744,7 +1766,7 @@ function renderGel(b, bp, ctx) {
     }).join('');
     return `${cap((b.grp_caps || {})[lv])}<div class="g-main g-grprow" style="font-size:${pc(b.grp_fs)}em">${items}</div>`;
   }).join('');
-  const html = `${head}<div class="gel" data-part="img" style="width:${(b.width || 80) * 1.64}mm">
+  return `<div class="gel"${attr} style="width:${(b.width || 80) * 1.64}mm">
     <div class="g-grid">
       ${grpRows}
       ${names ? `${cap(b.cap_names)}<div class="g-main">${names}</div>` : ''}
@@ -1752,7 +1774,6 @@ function renderGel(b, bp, ctx) {
       ${mkCol}<div class="g-main">${gelImgBox(b)}</div>
       ${unitPos === 'bottom' && unit ? `<div class="g-uc bottom">${unit}</div><div></div>` : ''}
     </div></div>`;
-  return html + (ctx.mode === 'fill' ? `<details class="fig-ed no-print" open><summary>この図を編集（画像・レーン名など）</summary>${gelEdHtml(b, bp)}</details>` : '');
 }
 
 // ---------- 図の編集パネル（プロトコル編集・記録の入力の両方で使う） ----------
@@ -1783,11 +1804,9 @@ function gelEdHtml(b, bp) {
   b.gel = gelRows(b).map(r => ({ ...r }));
   if (!b.grp_caps || typeof b.grp_caps !== 'object') b.grp_caps = {};
   if (b.mix_label === undefined) b.mix_label = '泳動サンプル（1レーンあたり）';
-  const c = b.crop || { t: 0, b: 0, l: 0, r: 0 };
-  const sl = (key, label, val, min, max) => `<label class="sl">${label}<input type="range" min="${min}" max="${max}" step="1" data-bind="${bp}.${key}" data-num="1" data-live="1" value="${val}"><span>${val}</span></label>`;
   const idx = bp.split('.')[1];
-  return `<div class="row">見出し ${inp(bp + '.label', b.label, '電気泳動', '120px')} 続けて ${inp(bp + '.note', b.note, '例：1% アガロースゲル', '200px')}
-      表示の幅 ${inp(bp + '.width', b.width, '80', '44px')} %</div>
+  const imgs = gelImages(b, bp), many = imgs.length > 1;
+  return `<div class="row">見出し ${inp(bp + '.label', b.label, '電気泳動', '120px')} 続けて ${inp(bp + '.note', b.note, '例：1% アガロースゲル', '200px')}</div>
     <div class="row" style="margin-top:6px"><b>ゲル</b>
       <select data-bind="${bp}.gel_size"><option value="small" ${b.gel_size !== 'large' ? 'selected' : ''}>小ゲル</option><option value="large" ${b.gel_size === 'large' ? 'selected' : ''}>大ゲル</option></select>
       大ゲルは小ゲルの ${inp(bp + '.gel_big', b.gel_big ?? 2, '2', '40px')} 倍
@@ -1804,8 +1823,26 @@ function gelEdHtml(b, bp) {
       <button type="button" class="small" data-fig="mix-reset" data-path="${bp}">初期値（DNA 1uL・6×LD 2uL・1/10TE 9uL）に戻す</button></div>
     <table class="ed"><tr><th>試薬</th><th>量</th><th></th></tr>${b.mix.map((m, k) => `<tr><td>${inp(`${bp}.mix.${k}.name`, m.name, '例：DNA')}</td><td>${inp(`${bp}.mix.${k}.amt`, m.amt, '例：1uL', '90px')}</td>
       <td><button type="button" class="small" data-fig="mix-del" data-path="${bp}" data-k="${k}">×</button></td></tr>`).join('')}</table>
-    <div class="imgdrop" data-imgdrop="${idx}">${b.src ? '<span>別の画像に替えるときは、ここにドラッグ＆ドロップ</span>' : '<span>ここに泳動画像をドラッグ＆ドロップ（TIFF・PNG・JPEG など）</span>'}</div>
-    <div class="row"><input type="file" accept="image/*,.tif,.tiff" data-act="img" data-i="${idx}"></div>
+    ${imgs.map((x, j) => gelImgEdHtml(x.g, x.p, `${idx}:${j}`, many ? { j, n: imgs.length, bp } : null)).join('')}
+    <div class="row" style="margin-top:8px"><button type="button" class="small primary" data-fig="gimg-add" data-path="${bp}">＋ 泳動画像を追加</button>
+      <span class="muted">${many ? '印刷では、入るだけ横に並べます（入らないときは次の行へ）。横に並べるには各画像の「表示の幅」を小さくしてください（2枚なら 48% くらい）。' : '1つのブロックに複数の泳動画像を入れられます。画像ごとにレーン名・目盛りを付けられます。'}</span></div>
+`;
+}
+// 泳動画像1枚分の編集（画像・切り抜き・レーン・目盛り・上のラベルなど）
+//   key: 画像を入れる先（"ブロック番号:画像番号"）、multi: 複数あるときの { j: 何枚目(0〜), n: 枚数, bp: ブロックのパス }
+function gelImgEdHtml(b, bp, key, multi) {
+  if (!Array.isArray(b.lanes)) { b.lanes = []; b.count = b.count || 8; resizeFig(b); }
+  if (!b.grp_caps || typeof b.grp_caps !== 'object') b.grp_caps = {};
+  const c = b.crop || { t: 0, b: 0, l: 0, r: 0 };
+  const sl = (key, label, val, min, max) => `<label class="sl">${label}<input type="range" min="${min}" max="${max}" step="1" data-bind="${bp}.${key}" data-num="1" data-live="1" value="${val}"><span>${val}</span></label>`;
+  const head = multi ? `<div class="gimg-h"><b>泳動画像 ${multi.j + 1}</b>
+      <button type="button" class="small" data-fig="gimg-up" data-path="${multi.bp}" data-k="${multi.j}" ${multi.j === 0 ? 'disabled' : ''}>↑ 前へ</button>
+      <button type="button" class="small" data-fig="gimg-down" data-path="${multi.bp}" data-k="${multi.j}" ${multi.j === multi.n - 1 ? 'disabled' : ''}>↓ 後へ</button>
+      <button type="button" class="small danger" data-fig="gimg-del" data-path="${multi.bp}" data-k="${multi.j}">この画像を削除</button></div>` : '';
+  return `<div class="${multi ? 'gimg-ed' : ''}">${head}
+    <div class="row" style="margin-top:6px">表示の幅 ${inp(bp + '.width', b.width, '80', '44px')} %</div>
+    <div class="imgdrop" data-imgdrop="${key}">${b.src ? '<span>別の画像に替えるときは、ここにドラッグ＆ドロップ</span>' : '<span>ここに泳動画像をドラッグ＆ドロップ（TIFF・PNG・JPEG など）</span>'}</div>
+    <div class="row"><input type="file" accept="image/*,.tif,.tiff" data-act="img" data-i="${key}"></div>
     ${b.src ? `<div class="sliders">
       <b>切り抜き</b>${sl('crop.t', '上', c.t, 0, 45)}${sl('crop.b', '下', c.b, 0, 45)}${sl('crop.l', '左', c.l, 0, 45)}${sl('crop.r', '右', c.r, 0, 45)}
       <br><b>明るさ</b>${sl('bright', '明るさ', b.bright || 100, 30, 300)}${sl('contrast', 'コントラスト', b.contrast || 100, 30, 300)}
@@ -1840,7 +1877,7 @@ function gelEdHtml(b, bp) {
       サンプル名の行 ${inp(bp + '.cap_names', b.cap_names, '例：サンプル', '100px')}
       レーン記号の行 ${inp(bp + '.cap_marks', b.cap_marks, '例：Lane', '80px')}
       ${[...new Set((b.groups || []).map(g => +g.level || 1))].sort().map(lv => `上のラベル段${lv} ${inp(`${bp}.grp_caps.${lv}`, (b.grp_caps || {})[lv], '例：濃度(uL)', '100px')}`).join(' ')}</div>
-`;
+  </div>`;
 }
 // 図のボタン操作。true を返したら描き直す
 function figAction(doc, t) {
@@ -1865,6 +1902,17 @@ function figAction(doc, t) {
     case 'mk-del': b.markers.splice(+t.dataset.k, 1); return true;
     case 'grp-add': (b.groups = b.groups || []).push({ level: 1, from: 1, to: b.lanes.length, text: '', bar: true }); return true;
     case 'grp-del': b.groups.splice(+t.dataset.k, 1); return true;
+    case 'gimg-add': editGelImages(b, L => L.push(newGelImg())); return true;
+    case 'gimg-del': {
+      const k = +t.dataset.k;
+      const g = k === 0 ? b : (b.more || [])[k - 1];
+      if (g && g.src && !confirm(`泳動画像 ${k + 1} を削除しますか？（この画像のレーン名・目盛りも消えます）`)) return false;
+      editGelImages(b, L => L.splice(k, 1)); return true;
+    }
+    case 'gimg-up': case 'gimg-down': {
+      const k = +t.dataset.k, k2 = t.dataset.fig === 'gimg-up' ? k - 1 : k + 1;
+      editGelImages(b, L => { if (L[k2]) [L[k], L[k2]] = [L[k2], L[k]]; }); return true;
+    }
     case 'from-tubes': {
       const gi = doc.blocks.indexOf(b);
       const before = doc.blocks.slice(0, gi).filter(x => x.type === 'tubes');
@@ -1982,9 +2030,13 @@ function makeImageSetter(doc, after) {
     let r;
     try { if (isTiff(file)) toast('TIFF を読み取り中…'); r = await fileToImage(file); }
     catch (e) { alert('画像を読み取れませんでした: ' + e.message); return; }
-    const b = doc.blocks[i];
+    // i：ブロック番号、または泳動画像なら "ブロック番号:画像番号"（0＝1枚目）
+    const [bi, gi] = String(i).split(':');
+    const blk = doc.blocks[+bi];
+    const b = blk && +gi > 0 ? (blk.more || [])[+gi - 1] : blk;
     if (!b) return;
     b.src = r.src;
+    if (blk.type === 'gel' && b !== blk) { b.nw = r.w; b.nh = r.h; b.crop = { t: 0, b: 0, l: 0, r: 0 }; }
     if (b.type === 'gel') { b.nw = r.w; b.nh = r.h; b.crop = { t: 0, b: 0, l: 0, r: 0 }; }
     after();
   };
@@ -1995,10 +2047,15 @@ function applyBind(doc, t) {
   if (t.dataset.num && v !== '') v = +v;
   setPath(doc, t.dataset.bind, v);
   if (t.dataset.live) { const s = t.parentNode.querySelector('span'); if (s) s.textContent = t.value; }
-  if (t.dataset.resize) { const bp = t.dataset.bind.split('.').slice(0, 2).join('.'); resizeFig(getPath(doc, bp)); }
+  if (t.dataset.resize) resizeFig(getPath(doc, figPathOf(t.dataset.bind)));
+}
+// 入力欄のパス → 図（ブロック、または2枚目以降の泳動画像 blocks.N.more.K）のパス
+function figPathOf(bind) {
+  const m = String(bind).match(/^blocks\.\d+(?:\.more\.\d+)?/);
+  return m ? m[0] : bind.split('.').slice(0, 2).join('.');
 }
 function refreshGelPreview(root, doc, t) {
-  const bp = t.dataset.bind.split('.').slice(0, 2).join('.');
+  const bp = figPathOf(t.dataset.bind);
   const pv = root.querySelector(`.gel-prev[data-path="${bp}"]`);
   if (!pv) return;
   const b = getPath(doc, bp);
@@ -2721,7 +2778,7 @@ function recordEditor(rec, id, base) {
   body.addEventListener('change', e => {
     const t = e.target;
     if (tab !== 'fill') return;
-    if (t.dataset.act === 'img' && t.files && t.files[0]) { imageDropHandler(+t.dataset.i, t.files[0]); return; }
+    if (t.dataset.act === 'img' && t.files && t.files[0]) { imageDropHandler(t.dataset.i, t.files[0]); return; }
     if (t.dataset.bind) applyBind(doc, t);
     if (!t.classList.contains('vin') && !t.dataset.bind) return;
     setTimeout(() => {

@@ -176,6 +176,9 @@ input.vin.empty { background: #ffe066; border-color: #d08b00; }
 .sheet .tube-legend .sw.hatch { background: repeating-linear-gradient(45deg, #fff 0 2px, #999 2px 3px) !important; }
 .sheet .gel { margin: 1.5mm 0 2.5mm; break-inside: avoid; }
 .sheet .gel { max-width: 100%; }
+/* 泳動画像が複数：入るだけ横に並べる（入らなければ次の行へ）。下端（画像の下）をそろえる */
+.sheet .gel-multi { display: flex; flex-wrap: wrap; align-items: flex-end; column-gap: 4mm; max-width: 100%; }
+.sheet .gel-multi > .gel { flex: 0 1 auto; }
 /* 左の列＝目盛り（と単位）、右の列＝レーン名・画像。列の幅は目盛りと単位の両方が入る広さになる */
 .sheet .g-grid { display: grid; grid-template-columns: auto minmax(0, 1fr); }
 .sheet .g-main { position: relative; min-width: 0; }
@@ -198,6 +201,10 @@ input.vin.empty { background: #ffe066; border-color: #d08b00; }
 .sheet .fig-ed summary { cursor: pointer; color: var(--accent); font-weight: bold; }
 .fig-ed table.ed, .blk table.ed { border-collapse: collapse; width: 100%; }
 .fig-ed table.ed input[type=text] { width: 100%; }
+/* 泳動画像が複数のときの、画像ごとの編集欄 */
+.gimg-ed { border-top: 2px solid #c9d6e3; margin-top: 10px; padding-top: 6px; }
+.gimg-h { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.gimg-h b { margin-right: 6px; }
 .sliders { margin: 6px 0; line-height: 2.1; }
 .sliders .sl { display: inline-flex; align-items: center; gap: 4px; margin-right: 12px; }
 .sliders .sl input { width: 110px; }

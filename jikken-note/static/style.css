@@ -896,3 +896,37 @@ html[data-font="yu"]       { --ui: "Yu Gothic UI", "Yu Gothic", "游ゴシック
   html[data-chara="off"] .chara-talk { display: none; }
   html[data-theme="night"] .chara-talk .bub { background: var(--surf); color: var(--ink); border-color: var(--line); }
 }
+
+/* ===== ホームの「今日の必須問題」 ===== */
+.quiz { padding: 16px 20px; }
+.quiz-h { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.quiz-ch { width: 56px; height: 56px; flex: none; background: center / contain no-repeat; animation: chara-sway 4.5s ease-in-out infinite; }
+.quiz-ht b { font-size: 16px; }
+.quiz-tags { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 3px; }
+.quiz-tag { font-size: 12px; font-weight: 700; border-radius: 999px; padding: 1px 10px; background: var(--accent-soft); color: var(--accent); }
+.quiz-tag.sub { background: transparent; border: 1.5px solid var(--line); color: var(--sub); }
+.quiz-q { margin: 12px 0 10px; font-size: 17px; font-weight: 700; line-height: 1.6; }
+.quiz-cs { display: grid; gap: 6px; }
+.quiz-c { display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; padding: 9px 12px; border-radius: 12px; font-weight: 400; white-space: normal; line-height: 1.5; }
+.quiz-c:not(:disabled):hover { border-color: var(--accent); background: var(--accent-soft); }
+.quiz-no { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 26px; height: 26px; border-radius: 50%; border: 1.5px solid var(--line); font-weight: 700; font-size: 13px; }
+.quiz-c.ok { border-color: #1d9e75; background: #e3f6f0; color: #0b5a4b; font-weight: 700; opacity: 1; }
+.quiz-c.ok .quiz-no { background: #1d9e75; border-color: #1d9e75; color: #fff; }
+.quiz-c.ng { border-color: #e8a3ad; background: #fff1f2; color: #a1182c; text-decoration: line-through; opacity: 1; }
+.quiz-c:disabled:not(.ok):not(.ng) { opacity: .55; }
+.quiz-fb { margin-top: 10px; }
+.quiz-res { font-weight: 700; font-size: 15px; margin-bottom: 8px; }
+.quiz-res.ok { color: #0b6b5b; }
+.quiz-res.ng { color: #a1182c; }
+.quiz-res.show { color: var(--ink); }
+.quiz-exp, .quiz-core { border-radius: 12px; padding: 10px 14px; margin-top: 8px; line-height: 1.75; }
+.quiz-exp { background: #f3fbf7; border: 1.5px solid #bfe3d6; }
+.quiz-core { background: var(--accent-soft); border: 1.5px solid var(--line); }
+.quiz-exp-h { font-size: 12px; font-weight: 700; color: var(--sub); margin-bottom: 2px; }
+.quiz-exp p, .quiz-core p { margin: 0; }
+.quiz-how { margin-top: 6px !important; font-size: 13px; color: var(--sub); }
+.quiz-src { margin: 12px 0 0; font-size: 11px; color: var(--sub); }
+html[data-theme="night"] .quiz-exp { background: #18302a; border-color: #2d5a4c; }
+html[data-theme="night"] .quiz-c.ok { background: #1f4238; color: #bfeadb; }
+html[data-theme="night"] .quiz-c.ng { background: #3a1f25; color: #ffb3bd; }
+@media (prefers-reduced-motion: reduce) { .quiz-ch { animation: none; } }

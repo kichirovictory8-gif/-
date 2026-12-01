@@ -3062,6 +3062,7 @@ async function viewHome() {
       <span class="muted">ダウンロードした「実験ノート印刷.url」をデスクトップに移すと、ダブルクリックで開けます。</span></p></div>` : '';
   $app.innerHTML = `<div class="home">
     <h2>実験ノート印刷</h2>
+    <div id="quiz-box" class="no-print"></div>
     ${info.warn ? `<div class="card" style="background:#fff4ce;border-color:#e0c060"><b>置き場所の注意：</b>${esc(info.warn)}<div class="muted">移すときはツールを終了してから jikken-note フォルダごと移動し、「デスクトップにアイコンを作る.bat」をもう一度実行してください。</div></div>` : ''}
     <div class="card"><h3 style="margin-top:0">新しい記録を書く</h3>
       <div class="row"><select id="psel" class="psel">${protocolOptions(ps)}</select>
@@ -3073,6 +3074,7 @@ async function viewHome() {
     ${info.local ? `<div class="card"><div class="row"><h3 style="margin:0">バックアップ</h3><span class="spacer"></span><button id="bk">今すぐバックアップ</button></div>
       <p class="muted">データはすべて <code>data\\notebook.db</code> の1ファイルに入っています。このボタンを押すと <code>backup</code> フォルダに日時つきのコピーを作ります（起動時にも1日1回、自動でコピーします）。</p></div>` : ''}</div>`;
   document.getElementById('start').onclick = () => go('#/new/' + document.getElementById('psel').value);
+  mountQuiz();
   if (info.local) document.getElementById('bk').onclick = async () => { const r = await api.send('POST', 'backup'); toast('バックアップしました'); alert('バックアップを作成しました：\n' + r.path); };
   const sig = JSON.stringify([ps, rs]);
   pollFn = sameView(async () => {
@@ -3972,7 +3974,7 @@ const CHARA = (() => {
   function add() {
     if (document.documentElement.dataset.chara === 'off') return;
     const h = location.hash || '#/';
-    const key = h === '#/' || h === '#' ? 'home' : h.startsWith('#/protocol/') ? 'protocol' : /^#\/(record|new)\//.test(h) ? 'record' : null;
+    const key = h.startsWith('#/protocol/') ? 'protocol' : /^#\/(record|new)\//.test(h) ? 'record' : null;
     const app = document.getElementById('app');
     if (!key || !app || app.querySelector('.chara-talk')) return;
     const anchor = app.querySelector('.home > h2') || app.querySelector('.toolbar') || app.querySelector('h2');
@@ -3989,3 +3991,64 @@ const CHARA = (() => {
   window.addEventListener('jn-chara', () => { document.querySelectorAll('.chara-talk').forEach(e => e.remove()); add(); });
   add();
 })();
+
+// ===== ホームの「今日の必須問題」（薬剤師国家試験の必須レベル。5択。日替わり） =====
+//   日付で決まるので、同じ日は3人とも同じ問題。正解すると解説と「まとめて覚える」（同じテーマの周辺知識）が出る
+//   「別の問題」で、ほかの問題も解ける。今日の問題に正解したかはPCごとに覚える
+const QUIZ_CHARA = { '物理': 'pcr', '化学': 'materials', '生物': 'image', '衛生': 'pagebreak', '薬理': 'mastermix', '薬剤': 'dilution', '病態・薬物治療': 'heading', '法規・制度・倫理': 'table', '実務': 'text' };
+const quizDay = () => { const d = new Date(); return Math.floor(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000); };
+const quizBold = t => esc(t).replace(/\*\*(.+?)\*\*/g, '<b>$1</b>');
+function quizLoad() {
+  if (window.HISSU_QUIZ) return Promise.resolve(window.HISSU_QUIZ);
+  return new Promise((ok, ng) => { const sc = document.createElement('script'); sc.src = '/hissu_quiz.js'; sc.onload = () => ok(window.HISSU_QUIZ || []); sc.onerror = ng; document.head.appendChild(sc); });
+}
+function quizGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function quizPut(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* 覚えられなくても使える */ } }
+async function mountQuiz(index) {
+  const box = document.getElementById('quiz-box');
+  if (!box) return;
+  let list;
+  try { list = await quizLoad(); } catch (e) { box.innerHTML = ''; return; }
+  if (!list.length) return;
+  const day = quizDay();
+  const todayIdx = ((day * 29) % list.length + list.length) % list.length;   // 29 ずつ進めて、科目がばらけるように
+  const idx = index == null ? todayIdx : index;
+  const q = list[idx], isToday = idx === todayIdx;
+  const doneKey = `jn_quiz_${day}_${q.id}`;
+  const charaOn = document.documentElement.dataset.chara !== 'off' && typeof CHARA !== 'undefined';
+  const ch = QUIZ_CHARA[q.subj] || 'text';
+  const d = new Date();
+  box.innerHTML = `<div class="quiz card" data-idx="${idx}">
+    <div class="quiz-h">${charaOn ? `<i class="quiz-ch" style="background-image:url('data:image/svg+xml,${encodeURIComponent(CHARA.get(ch, day % 3))}')" title="${CHARA.name(ch)}"></i>` : ''}
+      <div class="quiz-ht"><b>${isToday ? `今日の必須問題（${d.getMonth() + 1}月${d.getDate()}日）` : 'ほかの必須問題'}</b>
+        <span class="quiz-tags"><span class="quiz-tag">${esc(q.subj)}</span><span class="quiz-tag sub">${esc(q.theme)}</span></span></div>
+      <span class="spacer"></span><button type="button" class="small quiz-other" title="別の問題を出す（今日の問題は変わりません）">別の問題 ↻</button>
+      ${isToday ? '' : '<button type="button" class="small quiz-today">今日の問題に戻る</button>'}</div>
+    <p class="quiz-q">${esc(q.q)}</p>
+    <div class="quiz-cs">${q.c.map((c, k) => `<button type="button" class="quiz-c" data-k="${k + 1}"><span class="quiz-no">${k + 1}</span><span>${esc(c)}</span></button>`).join('')}</div>
+    <div class="quiz-fb" aria-live="polite"></div>
+    <p class="quiz-src">自作の確認問題（過去問の再録ではありません）。テーマ別のまとめは「--claude-nifty-dirac-rvenjq」の docs/03・04 から。</p>
+  </div>`;
+  const card = box.querySelector('.quiz'), fb = card.querySelector('.quiz-fb');
+  let miss = 0;
+  const showAnswer = (right) => {
+    card.classList.add('done');
+    card.querySelectorAll('.quiz-c').forEach(b => { b.disabled = true; if (+b.dataset.k === q.a) b.classList.add('ok'); });
+    fb.innerHTML = `<div class="quiz-res ${right ? 'ok' : 'show'}">${right ? (miss ? `✓ 正解！（${miss + 1}回目で正解）` : '✓ 正解！') : `正解は <b>${q.a}</b> です`}</div>
+      <div class="quiz-exp"><div class="quiz-exp-h">解説</div><p>${quizBold(q.exp)}</p></div>
+      ${q.core ? `<div class="quiz-core"><div class="quiz-exp-h">まとめて覚える：${esc(q.core_theme)}</div><p>${quizBold(q.core)}</p>${q.how ? `<p class="quiz-how">よく出る問われ方：${quizBold(q.how)}</p>` : ''}</div>` : ''}`;
+    if (right && isToday) quizPut(doneKey, '1');
+  };
+  card.querySelectorAll('.quiz-c').forEach(b => b.onclick = () => {
+    if (card.classList.contains('done')) return;
+    if (+b.dataset.k === q.a) { b.classList.add('ok'); showAnswer(true); return; }
+    miss++;
+    b.classList.add('ng'); b.disabled = true;
+    fb.innerHTML = `<div class="quiz-res ng">✗ ちがいます。もう一度選んでみてください。</div>${miss >= 2 ? '<button type="button" class="small quiz-reveal">答えと解説を見る</button>' : ''}`;
+    const rv = fb.querySelector('.quiz-reveal'); if (rv) rv.onclick = () => showAnswer(false);
+  });
+  card.querySelector('.quiz-other').onclick = () => { let k; do { k = Math.floor(Math.random() * list.length); } while (list.length > 1 && (k === idx)); mountQuiz(k); };
+  const back = card.querySelector('.quiz-today'); if (back) back.onclick = () => mountQuiz();
+  if (isToday && quizGet(doneKey)) { card.querySelector(`.quiz-c[data-k="${q.a}"]`).classList.add('ok'); showAnswer(true); fb.querySelector('.quiz-res').textContent = '✓ 今日の問題は正解済みです'; }
+}
+window.addEventListener('jn-chara', () => { const c = document.querySelector('#quiz-box .quiz'); if (c) mountQuiz(+c.dataset.idx); });

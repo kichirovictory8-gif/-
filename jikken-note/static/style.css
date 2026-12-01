@@ -534,3 +534,48 @@ table.list tr:hover td { background: #faf8ff; }
   table.list td[style*="nowrap"] { white-space: normal !important; }
   table.list td[style*="nowrap"] > * { margin: 1px 0; }
 }
+
+/* ===== 「：」を縦にそろえる（行の途中のタブ＝そろえる位置。Word のタブと同じ）===== */
+.tabg { display: grid; align-items: baseline; }
+.tabg .tab-c { white-space: pre-wrap; min-height: 1.6em; }
+.tabg .tab-c:not(:last-child) { padding-right: 0.4em; }
+.blk textarea, textarea[data-f="body"] { tab-size: 6; }
+
+/* ===== プロトコル編集：見る所を減らす ===== */
+/* 書式バー：よく使うものだけ。まとまりごとに区切る */
+.mk-main, .mk-extra { gap: 6px 14px; }
+.mk-g { display: inline-flex; gap: 4px; align-items: center; flex-wrap: wrap; }
+.mk-g + .mk-g { padding-left: 14px; border-left: 1px solid var(--line); }
+.mk button { font-size: 13px; padding: 4px 10px; }
+.mk .mk-hl { background: #fff200; }
+.mk .mk-red { color: #e00000; }
+.mk .mk-more { background: transparent; border-style: dashed; color: var(--sub, #6b7785); }
+.mk .mk-help { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%; border: 1.5px solid var(--line); color: var(--sub, #6b7785); font-size: 13px; font-weight: 700; cursor: help; }
+.mk-extra { padding-top: 8px; border-top: 1px dashed var(--line); }
+.mk-extra[hidden] { display: none; }
+
+/* ブロックの追加：ふだんは細い「＋」1つ。押すと種類のまとまりが開く */
+.addwrap { margin: 2px 0 12px; }
+.addwrap .addbtn { width: 100%; padding: 3px 10px; font-size: 13px; font-weight: 700; color: var(--sub, #6b7785); background: transparent; border: 1.5px dashed transparent; border-radius: 10px; }
+.addwrap .addbtn:hover, .addwrap.open .addbtn, .addwrap.first .addbtn { border-color: var(--line); color: var(--accent); background: #fff; }
+.addwrap .addmenu { display: none; margin-top: 6px; padding: 10px 12px; background: #fff; border: 1.5px solid var(--line); border-radius: 12px; }
+.addwrap.open .addmenu { display: grid; gap: 8px; }
+.addgrp { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.addgrp-h { min-width: 6.5em; font-size: 12px; font-weight: 700; color: var(--sub, #6b7785); }
+.addgrp-h::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; background: var(--cat); vertical-align: 1px; }
+
+/* ブロック：種類ごとに左の色を変え、種類名を一番目立たせる。操作ボタンは控えめに */
+.cat0 { --cat: #8b5cf6; --cat-bg: #f3edff; --cat-ink: #5b2fc0; }
+.cat1 { --cat: #14a38b; --cat-bg: #e3f6f2; --cat-ink: #0b6b5b; }
+.cat2 { --cat: #f08a3c; --cat-bg: #fff0e4; --cat-ink: #a14a0c; }
+.cat3 { --cat: #9a96a3; --cat-bg: #f1f0f4; --cat-ink: #4c4855; }
+.blk { border-left: 5px solid var(--cat, var(--line)); margin-bottom: 0; }
+.blk-head { gap: 10px; }
+.blk-head .type { font-size: 14px; font-weight: 700; color: var(--cat-ink, inherit); background: var(--cat-bg, transparent); border-radius: 999px; padding: 2px 12px; }
+.blk-head .pchk-ed, .blk-head .fs-ed { color: var(--sub, #6b7785); font-size: 12px; }
+.blk-head .fs-ed select { background: #fff; font-weight: 400; border-width: 1px; }
+.blk-tools { display: inline-flex; gap: 2px; }
+.blk-tools .ghost { background: transparent; border-color: transparent; color: var(--sub, #6b7785); font-weight: 400; }
+.blk-tools .ghost:hover:not(:disabled) { background: #f1f0f4; border-color: var(--line); color: var(--ink, #222); }
+.blk-tools .ghost.danger:hover:not(:disabled) { color: #c0263c; border-color: #efc0c7; background: #fff5f6; }
+.blk-tools .ghost:disabled { opacity: .3; }

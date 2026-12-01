@@ -168,16 +168,27 @@ function splitIndent(line) {
 function lineHtml(text, ind, ctx, extraCls = '') {
   if (text === '') return '<div class="gap"></div>';
   if (/^[↓⇓]$/.test(text.trim())) return `<div class="arrow" style="padding-left:${ind}em">↓</div>`;
+  text = text.replace(/\t+/g, '　');
   const hang = HANG.test(text);
   return `<div class="ln${hang ? ' hang' : ''} ${extraCls}" style="padding-left:${ind + (hang ? 1 : 0)}em">${inlineFmt(text, ctx)}</div>`;
 }
+// 行の途中のタブで区切った行のまとまり → 列をそろえた並び（Word のタブ位置と同じ見た目）
+function tabGroupHtml(rows, ind, ctx) {
+  const n = Math.max(...rows.map(r => r.length));
+  const cells = rows.map(r => Array.from({ length: n }, (_, k) => `<div class="tab-c">${inlineFmt(r[k] || '', ctx)}</div>`).join('')).join('');
+  return `<div class="tabg" style="padding-left:${ind}em;grid-template-columns:repeat(${n - 1}, max-content) 1fr">${cells}</div>`;
+}
 function renderText(str, ctx, link) {
   // 行頭から始まる行と、その下の字下げした行をひとまとまりにして、ページの途中で切れないようにする
-  let out = '', unit = '', br = null, brk = 'paren';
+  let out = '', unit = '', br = null, brk = 'paren', tg = null;
   const flush = () => { if (unit) out += `<div class="keep">${unit}</div>`; unit = ''; };
+  const flushTab = () => { if (tg) unit += tabGroupHtml(tg.rows, tg.ind, ctx); tg = null; };
   for (const l of String(str || '').split('\n')) {
     const { ind, text } = splitIndent(l);
     const t = text.trim();
+    const isTab = !br && text.includes('\t') && !isMarker(t);
+    if (tg && (!isTab || ind !== tg.ind)) flushTab();
+    if (isTab) { if (!tg) { if (ind === 0) flush(); tg = { ind, rows: [] }; } tg.rows.push(text.replace(/\s+$/, '').split(/\t+/)); continue; }
     // 「((」〜「))」の間は、まとめてかっこでくくる
     if (BR_OPEN.test(t)) { br = []; brk = brKind(t); continue; }
     if (BRACE_OPEN.test(t)) { br = []; brk = 'brace'; continue; }
@@ -189,6 +200,7 @@ function renderText(str, ctx, link) {
     unit += lineHtml(text, ind, ctx);
   }
   if (br) unit += notesHtml([{ open: true, kind: brk }, ...br, { close: true }], 0, ctx);
+  flushTab();
   flush();
   // 前後の「操作手順」をつなぐ矢印が、この文章（補足）の左を通る
   if (link) return `<div class="flow link keep">${link.head ? ARROW_HTML : ARROW_LINE_HTML}<div class="link-body">${out}</div>${link.head ? '<div class="flow-end short"></div>' : ''}</div>`;
@@ -803,6 +815,32 @@ function openTaigen(text, onApply) {
 const BLOCK_TYPES = {
   heading: '見出し', steps: '操作手順（↓自動）', text: '文章', materials: '試薬と量（自動計算）', table: '表', pcr: 'PCR条件', image: '画像', tubes: 'チューブ配置図', gel: '泳動画像（レーン名）', dilution: '鋳型DNA・段階希釈', gibson: 'Gibson', pagebreak: '改ページ',
 };
+// ブロックの種類のまとまり（追加メニューの並び）と、色分け
+const BLOCK_GROUPS = [
+  ['文字', ['heading', 'text', 'steps']],
+  ['試薬・条件', ['materials', 'pcr', 'dilution', 'gibson']],
+  ['図・表', ['table', 'image', 'tubes', 'gel']],
+  ['その他', ['pagebreak']],
+];
+const BLOCK_CAT = {};
+BLOCK_GROUPS.forEach(([, ks], gi) => ks.forEach(k => { BLOCK_CAT[k] = gi; }));
+const BLOCK_DESC = {
+  heading: '【準備】のような見出し', text: '説明・試薬と量などを自由に書く', steps: '1行ごとに下向きの矢印でつなぐ手順',
+  materials: '試薬と量。作る量を変えると自動で計算', pcr: 'PCR の温度・時間・サイクル', dilution: '鋳型DNA・段階希釈の表', gibson: 'Gibson Assembly の量の計算',
+  table: '自由な表', image: '画像を貼る', tubes: 'チューブの並びの図', gel: '電気泳動の画像とレーン名', pagebreak: 'ここで次のページへ',
+};
+function addMenuHtml(at, first) {
+  return `<div class="addwrap${first ? ' first' : ''}"><button type="button" class="addbtn" data-addtoggle="1" aria-expanded="false">＋ ここにブロックを追加</button>
+    <div class="addmenu">${BLOCK_GROUPS.map(([g, ks], gi) => `<div class="addgrp cat${gi}"><span class="addgrp-h">${g}</span>${ks.map(k => `<button type="button" class="small" data-act="add" data-type="${k}" data-at="${at}" title="${BLOCK_DESC[k]}">${BLOCK_TYPES[k]}</button>`).join('')}</div>`).join('')}</div></div>`;
+}
+document.addEventListener('click', e => {
+  const t = e.target.closest && e.target.closest('[data-addtoggle]');
+  document.querySelectorAll('.addwrap.open').forEach(w => { if (!t || w !== t.parentElement) { w.classList.remove('open'); w.querySelector('.addbtn').setAttribute('aria-expanded', 'false'); } });
+  if (!t) return;
+  const w = t.parentElement, open = !w.classList.contains('open');
+  w.classList.toggle('open', open);
+  t.setAttribute('aria-expanded', String(open));
+});
 function newBlock(type) {
   switch (type) {
     case 'heading': return { type, style: '【】', text: '', extra: '' };
@@ -883,24 +921,31 @@ document.addEventListener('keydown', e => {
   wrapSel(...MARKS[k], el);
 });
 function markupBar() {
-  return `<div class="mk"><span class="muted">選んだ文字に書式（可変欄は選ばずに押すと、カーソルの所に空の欄。全角で「［［」と打っても可変欄）：</span>
-    <button type="button" data-mk="var" title="毎回変わる欄。文字を選ばずに押すと、カーソルの所に空の可変欄 [[]] を入れる。選んで押すとその文字がラベル（入力欄の薄い説明）になる。全角で「［［」と打っても可変欄になる（Ctrl+Alt+V）">可変欄 [[ ]] <span class="kbd">Ctrl+Alt+V</span></button>
-    <button type="button" data-mk="vdef" title="選んだ文字を、可変欄の既定値（最初から入っている値）にする。例：37 を選んで押す → [[=37]]。記録を書くときに書き換えられる。選ばずに押すと [[=]] を入れる（Ctrl+Alt+D）">可変欄（選んだ文字を既定値に） [[=37]] <span class="kbd">Ctrl+Alt+D</span></button>
-    <button type="button" data-mk="b" title="Ctrl+B"><b>太字</b> <span class="kbd">Ctrl+B</span></button>
-    <button type="button" data-mk="u" title="Ctrl+U"><u>下線</u> <span class="kbd">Ctrl+U</span></button>
-    <button type="button" data-mk="hl" style="background:#fff200" title="Ctrl+Alt+H">強調(黄) <span class="kbd">Ctrl+Alt+H</span></button>
-    <button type="button" data-mk="red" style="color:#e00000" title="Ctrl+Alt+R">注意(赤) <span class="kbd">Ctrl+Alt+R</span></button>
-    <button type="button" data-mk="box" title="Ctrl+Alt+K">枠囲み <span class="kbd">Ctrl+Alt+K</span></button>
-    <button type="button" data-mk="sup" title="Ctrl+Shift+=">上付き x<sup>2</sup> <span class="kbd">Ctrl+Shift+=</span></button>
-    <button type="button" data-mk="sub" title="Ctrl+Shift++">下付き x<sub>2</sub> <span class="kbd">Ctrl+Shift++</span></button></div>
-    <div class="mk"><span class="muted">選んだ行（複数行OK）：</span>
-    <button type="button" data-lo="in" title="Tab">字下げ → <span class="kbd">Tab</span></button>
-    <button type="button" data-lo="out" title="Shift+Tab">← 字下げを戻す <span class="kbd">Shift+Tab</span></button>
-    <span class="lo-w">字下げの幅 <input type="number" class="lo-n" min="0" max="20" step="0.5" value="2" style="width:56px"> 文字に <button type="button" data-lo="set">そろえる</button></span>
-    <button type="button" data-acw="1" title="英数字を打ったときに出る候補（例：v → vortex）">予測変換の単語</button>
-    <button type="button" data-lo="br" title="選んだ補足の行を、まとめて角の丸いかっこでくくる（「((」と「))」の行で囲む）">まとめてかっこ （ ）</button>
-    <button type="button" data-lo="brace" title="選んだ行の右側に中かっこ「}」を付け、その右にコメントを書く（「>>」と「<< コメント」の行で囲む。「<<」の後ろに書いた文字がコメントになる）">まとめて中かっこ ｝＋コメント</button>
-    <button type="button" data-lo="box" title="選んだ補足の行を、まとめて角の丸い枠で囲む（「{{」と「}}」の行で囲む）">まとめて枠で囲む ▢</button></div>`;
+  let more = false;
+  try { more = localStorage.getItem('jn_mkmore') === '1'; } catch (e) { /* 覚えられなくても使える */ }
+  const help = '文字を選んでから押すと、その文字に書式が付きます。可変欄は、文字を選ばずに押すとカーソルの所に空の欄が入ります（全角で「［［」と打っても可変欄）。字下げ・縦をそろえるは、行を選んで（複数行OK）押します。';
+  return `<div class="mk mk-main">
+    <span class="mk-g"><button type="button" data-mk="var" title="毎回変わる欄。文字を選ばずに押すと、カーソルの所に空の可変欄 [[]] を入れる。選んで押すとその文字がラベル（入力欄の薄い説明）になる。全角で「［［」と打っても可変欄になる（Ctrl+Alt+V）">可変欄</button>
+    <button type="button" data-mk="vdef" title="選んだ文字を、可変欄の既定値（最初から入っている値）にする。例：37 を選んで押す → [[=37]]。記録を書くときに書き換えられる（Ctrl+Alt+D）">可変欄（既定値つき）</button></span>
+    <span class="mk-g"><button type="button" data-mk="b" title="太字（Ctrl+B）"><b>太字</b></button>
+    <button type="button" data-mk="hl" class="mk-hl" title="強調・黄色のマーカー（Ctrl+Alt+H）">強調</button>
+    <button type="button" data-mk="red" class="mk-red" title="注意・赤い文字（Ctrl+Alt+R）">注意</button></span>
+    <span class="mk-g"><button type="button" data-lo="in" title="選んだ行を1文字分字下げ（行の先頭で Tab）">字下げ →</button>
+    <button type="button" data-lo="out" title="字下げを1文字分戻す（Shift+Tab）">← 戻す</button>
+    <button type="button" data-lo="tab" title="選んだ行の「：」の位置を縦にそろえる（もう一度押すと元に戻す）。行の途中で Tab キーを押しても、そこが縦にそろう位置になる（Word のタブと同じ）">「：」を縦にそろえる</button></span>
+    <span class="spacer"></span>
+    <button type="button" class="mk-more" data-mkmore="1" aria-expanded="${more}">その他の書式 ${more ? '▴' : '▾'}</button>
+    <span class="mk-help" title="${help}">？</span></div>
+    <div class="mk mk-extra"${more ? '' : ' hidden'}>
+    <span class="mk-g"><button type="button" data-mk="u" title="下線（Ctrl+U）"><u>下線</u></button>
+    <button type="button" data-mk="box" title="枠囲み（Ctrl+Alt+K）">枠囲み</button>
+    <button type="button" data-mk="sup" title="上付き（Ctrl+Shift+=）">上付き x<sup>2</sup></button>
+    <button type="button" data-mk="sub" title="下付き（Ctrl+Shift++）">下付き x<sub>2</sub></button></span>
+    <span class="mk-g lo-w">字下げの幅 <input type="number" class="lo-n" min="0" max="20" step="0.5" value="2" style="width:56px"> 文字に <button type="button" data-lo="set">そろえる</button></span>
+    <span class="mk-g"><button type="button" data-lo="br" title="選んだ補足の行を、まとめて角の丸いかっこでくくる（「((」と「))」の行で囲む）">まとめてかっこ （ ）</button>
+    <button type="button" data-lo="brace" title="選んだ行の右側に中かっこ「}」を付け、その右にコメントを書く（「>>」と「<< コメント」の行で囲む。「<<」の後ろに書いた文字がコメントになる）">中かっこ ｝＋コメント</button>
+    <button type="button" data-lo="box" title="選んだ補足の行を、まとめて角の丸い枠で囲む（「{{」と「}}」の行で囲む）">まとめて枠 ▢</button></span>
+    <span class="mk-g"><button type="button" data-acw="1" title="英数字を打ったときに出る候補（例：v → vortex）">予測変換の単語</button></span></div>`;
 }
 // ---------- 予測変換（「v」→ vortex / vortex & flushing など。全角で打ってもよい） ----------
 //   単語は全員で共有（「予測変換の単語」ボタンで追加・削除）
@@ -1015,6 +1060,20 @@ function lineOp(kind, el = lastField, n) {
     const w = Math.max(0, Math.min(20, num(n) || 0));
     const pre = '　'.repeat(Math.floor(w)) + (w % 1 ? ' ' : '');
     lines = lines.map(l => l.trim() ? pre + l.slice(lead(l).length) : l);
+  } else if (kind === 'tab') {
+    // すでに全部そろえてあれば元に戻す。そうでなければ、最初の「：」（または「:」）の前にタブを入れる
+    const midTab = l => /\S\t/.test(l);
+    const filled = lines.filter(l => l.trim() && !isMarker(l.trim()));
+    if (filled.length && filled.every(midTab)) lines = lines.map(l => l.replace(/(\S)\t+/g, '$1'));
+    else {
+      const hit = lines.map(l => {
+        if (!l.trim() || midTab(l) || isMarker(l.trim())) return l;
+        const L = lead(l).length, k = l.slice(L).search(/[：:]/);
+        return k > 0 ? l.slice(0, L + k) + '\t' + l.slice(L + k) : l;
+      });
+      if (hit.join('\n') === lines.join('\n')) { alert('「：」のある行を選んでから押してください。\n（「：」のない行は、そろえたい位置で Tab キーを押すと、そこがそろう位置になります）'); return; }
+      lines = hit;
+    }
   } else if (kind === 'br') lines = ['((', ...lines, '))'];
   else if (kind === 'box') lines = ['{{', ...lines, '}}'];
   else if (kind === 'brace') lines = ['>>', ...lines, '<< '];
@@ -1031,9 +1090,23 @@ document.addEventListener('keydown', e => {
   const el = e.target;
   if (!el.matches || !el.matches('.blk textarea')) return;
   e.preventDefault();
+  const v = el.value, p = el.selectionStart, ls = v.lastIndexOf('\n', p - 1) + 1;
+  if (!e.shiftKey && p === el.selectionEnd && v.slice(ls, p).trim() !== '') {
+    el.setRangeText('\t', p, p, 'end');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    return;
+  }
   lineOp(e.shiftKey ? 'out' : 'in', el);
 });
 function bindMarkupBar(root) {
+  root.querySelectorAll('[data-mkmore]').forEach(btn => btn.onclick = () => {
+    const ex = btn.closest('.mk-main') && btn.closest('.mk-main').nextElementSibling;
+    if (!ex || !ex.classList.contains('mk-extra')) return;
+    ex.hidden = !ex.hidden;
+    btn.setAttribute('aria-expanded', String(!ex.hidden));
+    btn.textContent = 'その他の書式 ' + (ex.hidden ? '▾' : '▴');
+    try { localStorage.setItem('jn_mkmore', ex.hidden ? '0' : '1'); } catch (e) { /* 覚えられなくても使える */ }
+  });
   root.querySelectorAll('[data-acw]').forEach(btn => btn.onclick = () => openAcWords());
   root.querySelectorAll('[data-lo]').forEach(btn => btn.onmousedown = e => {
     e.preventDefault();
@@ -1120,15 +1193,12 @@ function blockEditorHtml(b, i, n) {
         ${b.src ? '<span class="muted">画像あり</span>' : '<span class="muted">画像なし</span>'}</div>`;
       break;
   }
-  return `<div class="blk${b.print === false ? ' off' : ''}"><div class="blk-head"><label class="pchk-ed" title="チェックを外すと、このブロックは印刷されません"><input type="checkbox" data-bind="${bp}.print" data-rerender="1" ${b.print === false ? '' : 'checked'}> 印刷</label><span class="type">${BLOCK_TYPES[b.type]}</span>
+  return `<div class="blk cat${BLOCK_CAT[b.type] ?? 3}${b.print === false ? ' off' : ''}"><div class="blk-head"><span class="type">${BLOCK_TYPES[b.type]}</span><label class="pchk-ed" title="チェックを外すと、このブロックは印刷されません"><input type="checkbox" data-bind="${bp}.print" data-rerender="1" ${b.print === false ? '' : 'checked'}> 印刷</label>
     ${b.type === 'pagebreak' ? '' : `<label class="fs-ed" title="このブロックの文字の大きさ">文字 <select data-bind="${bp}.fs" data-num="1">${[60, 70, 80, 90, 100, 110, 120, 130, 150].map(v => `<option value="${v}" ${(+b.fs || 100) === v ? 'selected' : ''}>${v}%</option>`).join('')}</select></label>`}
     ${b.beside ? `<span class="badge">前のブロックの右に並べる <button type="button" class="small" data-act="unbeside" data-i="${i}">解除</button></span>` : ''}
     ${+b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? `<span class="badge">幅 ${+b.w}mm <button type="button" class="small" data-act="unw" data-i="${i}">元に戻す</button></span>` : ''}<span class="spacer"></span>
-    <button type="button" class="small" data-act="up" data-i="${i}" ${i === 0 ? 'disabled' : ''}>↑</button>
-    <button type="button" class="small" data-act="down" data-i="${i}" ${i === n - 1 ? 'disabled' : ''}>↓</button>
-    <button type="button" class="small" data-act="dup" data-i="${i}">複製</button>
-    <button type="button" class="small danger" data-act="del" data-i="${i}">削除</button></div>${body}
-    <div class="addbar" style="margin:6px 0 0"><span class="muted">この下に追加：</span>${Object.entries(BLOCK_TYPES).map(([k, v]) => `<button type="button" class="small" data-act="add" data-type="${k}" data-at="${i + 1}">${v}</button>`).join('')}</div></div>`;
+    <span class="blk-tools"><button type="button" class="small ghost" data-act="up" data-i="${i}" ${i === 0 ? 'disabled' : ''} title="1つ上へ" aria-label="1つ上へ">↑</button><button type="button" class="small ghost" data-act="down" data-i="${i}" ${i === n - 1 ? 'disabled' : ''} title="1つ下へ" aria-label="1つ下へ">↓</button><button type="button" class="small ghost" data-act="dup" data-i="${i}">複製</button><button type="button" class="small ghost danger" data-act="del" data-i="${i}">削除</button></span></div>${body}</div>
+    ${addMenuHtml(i + 1)}`;
 }
 function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {}) {
   const render = () => {
@@ -1141,7 +1211,7 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
         <div class="muted">同じタグの注意点が、このプロトコルで記録を書くときに自動で表示されます（例：PCR、無菌操作、DMSO）。</div>` : ''}</div>
       <div class="card"><div class="mk-sticky">${markupBar()}</div>
         ${Array.isArray(doc.layout) ? `<div class="layout-note">印刷の並べ方（印刷イメージでのドラッグ・横並び・幅）を変えてあります。ブロックの順番を↑↓で変えても、印刷は変えた並べ方のままです。 <button type="button" class="small" data-act="resetlayout">並べ方をリセット（この編集画面の順にする）</button></div>` : ''}
-        <div class="addbar"><span class="muted">先頭に追加：</span>${Object.entries(BLOCK_TYPES).map(([k, v]) => `<button type="button" class="small" data-act="add" data-type="${k}" data-at="0">${v}</button>`).join('')}</div>
+        ${addMenuHtml(0, true)}
         ${doc.blocks.map((b, i) => blockEditorHtml(b, i, doc.blocks.length)).join('')}
       </div>
       <div class="card meta"><h3 style="margin-top:0">メモ（解説・注意点など）</h3>
@@ -3158,6 +3228,9 @@ function viewHelp() {
        ['MgCl2, (NH4)2SO4, H2O', '自動：化学式の数字は下付き（記録画面のチェックで切り替え）'],
        ['Mg^{2+}', '手動の上付き'], ['K_{d}', '手動の下付き']].map(([s, m]) => `<tr><td><code>${esc(s)}</code></td><td>${ex(s)}</td><td>${esc(m)}</td></tr>`).join('')}</table>
     <p class="muted">自動変換が困るとき（例：プライマー名 KO1 などが化学式と誤認されたとき）は、記録画面の「化学式の数字を下付き」を外すか、^{ } _{ } で手動で書いてください。</p></div>
+  <div class="card"><h3 style="margin-top:0">「：」を縦にそろえる（文章ブロック）</h3>
+    <p>行を選んで書式ボタンの「「：」を縦にそろえる」を押すと、各行の最初の「：」の位置が縦にそろいます（もう一度押すと元に戻る）。行の途中で <b>Tab</b> キーを押すと、そこがそろえる位置になります（Word のタブと同じ。「：」がなくても使えます）。行の先頭で Tab を押したときは、今までどおり字下げです。</p>
+    <div class="sheet" style="box-shadow:none;width:auto;min-height:0;padding:6px 10px;background:#fff">${renderText("Agarose\t：0.14g\nTAE buffer\t：14 mL\nEtBr（10 mg/mL）\t：1 µL", { mode: "preview" })}</div></div>
   <div class="card"><h3 style="margin-top:0">操作手順ブロックの書き方</h3>
     <pre style="font-family:var(--mincho);background:#f7f7f7;padding:10px">・遠心（14,000rpm、1min、25℃）
 ・上清をピペットで除く

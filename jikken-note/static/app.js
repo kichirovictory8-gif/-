@@ -2362,8 +2362,7 @@ async function viewNotes() {
     <div class="muted" style="margin:0 0 8px">${shown.length} 件${notes.length !== shown.length ? `（全 ${notes.length} 件中）` : ''}</div>
     <div id="nlist">${shown.length ? shown.map(n => noteCardHtml(n)).join('') : `<div class="card muted">${notes.length ? '条件に合う注意点はありません。' : 'まだ注意点はありません。「＋ 新しい注意点」から書くか、プロトコル編集画面のメモ欄から移せます。'}</div>`}</div>`;
   const nq = document.getElementById('nq');
-  let t;
-  nq.oninput = () => { clearTimeout(t); t = setTimeout(() => { notesState.q = nq.value; const pos = nq.selectionStart; viewNotes().then(() => { const n2 = document.getElementById('nq'); n2.focus(); n2.setSelectionRange(pos, pos); }); }, 300); };
+  onSearchInput(nq, () => { notesState.q = nq.value; const pos = nq.selectionStart; viewNotes().then(() => { const n2 = document.getElementById('nq'); n2.focus(); n2.setSelectionRange(pos, pos); }); }, 300);
   document.getElementById('nimp').onchange = e => { notesState.imp = e.target.checked; viewNotes(); };
   document.getElementById('newnote').onclick = () => openNoteEditor(null, viewNotes);
   document.getElementById('tagman').onclick = () => openTagManager(viewNotes);
@@ -2545,6 +2544,15 @@ function showBanner(kind, msg, btnLabel, onClick) {
   banners[kind] = d;
 }
 function hideBanner(kind) { if (banners[kind]) { banners[kind].remove(); delete banners[kind]; } }
+// 検索欄：入力が止まったら fn を呼ぶ。日本語入力の変換中（未確定）は呼ばない
+// （画面を描き直すと変換中の文字が確定してしまうため。変換を確定したときに呼ぶ）
+function onSearchInput(el, fn, ms) {
+  let t, composing = false;
+  const fire = () => { clearTimeout(t); t = setTimeout(() => { if (!composing) fn(); }, ms); };
+  el.addEventListener('compositionstart', () => { composing = true; clearTimeout(t); });
+  el.addEventListener('compositionend', () => { composing = false; fire(); });
+  el.addEventListener('input', e => { if (!e.isComposing && !composing) fire(); });
+}
 function sameView(fn) { const h = location.hash; return async () => { if (location.hash === h) await fn(); }; }
 async function rerenderKeepScroll(fn) { const y = window.scrollY; await fn(); window.scrollTo(0, y); }
 setInterval(async () => {
@@ -2689,11 +2697,8 @@ async function viewProtocols() {
     ${groups.map(section).join('')}`;
   document.getElementById('newp').onclick = () => { pendingFolder = ''; go('#/protocol/new'); };
   document.getElementById('psort').onchange = e => { savePSort(e.target.value); viewProtocols(); };
-  let qt;
-  document.getElementById('pq').oninput = e => {
-    protoQuery = e.target.value; clearTimeout(qt);
-    qt = setTimeout(async () => { const pos = e.target.selectionStart; await viewProtocols(); const el = document.getElementById('pq'); el.focus(); el.setSelectionRange(pos, pos); }, 250);
-  };
+  const pq = document.getElementById('pq');
+  onSearchInput(pq, async () => { protoQuery = pq.value; const pos = pq.selectionStart; await viewProtocols(); const el = document.getElementById('pq'); el.focus(); el.setSelectionRange(pos, pos); }, 250);
   bindImportCard();
   const sig = JSON.stringify(all);
   pollFn = sameView(async () => { if (document.activeElement && document.activeElement.id === 'pq') return; if (JSON.stringify(await quietGet('protocols')) !== sig) await rerenderKeepScroll(viewProtocols); });
@@ -2901,8 +2906,7 @@ async function viewRecords() {
         <td style="white-space:nowrap"><a class="btn small" href="#/record/${r.id}">開く</a> <a class="btn small" href="#/print/${r.id}">もう一度印刷</a>
         <button class="small" data-dup="${r.id}">複製して次の実験へ</button> <button class="small danger" data-del="${r.id}">削除</button></td></tr>`).join('')}</table>` : '<p class="muted">記録はありません。</p>';
   };
-  let t;
-  document.getElementById('q').oninput = () => { clearTimeout(t); t = setTimeout(load, 250); };
+  onSearchInput(document.getElementById('q'), load, 250);
   list.onclick = async e => {
     const tg = e.target;
     if (tg.dataset.dup) { const r = await api.send('POST', `records/${tg.dataset.dup}/duplicate`); toast('複製しました（実験日は今日になっています）'); go('#/record/' + r.id); }

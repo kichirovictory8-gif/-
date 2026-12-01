@@ -340,6 +340,114 @@ function matCompute(b) {
   const restPer1 = isNaN(total) ? NaN : Math.round((total - sumCalc) * 1000) / 1000;
   return { n, factor, total, restPer1, vol, vi };
 }
+// ---------- 試薬と量：「式（自分で決める）」 ----------
+//   =N*0.5*1.1 ／ =[[終濃度=10]]*N/[[原液濃度]] ／ =N-{Tris}-{NaCl} ／ =ROUNDUP(N*0.37*2)/2
+//   N＝作製量（またはサンプル数）、{試薬名}＝その行の量（その行の単位のまま）、[[ ]]＝毎回入力する欄
+//   使える記号：+ - * / ^ ( ) と ×・÷、% （10% = 0.1）。関数：ROUND・ROUNDUP・ROUNDDOWN・MAX・MIN・ABS・SQRT
+const matNameKey = t => String(t || '').normalize('NFKC').replace(/\*\*|==|!!|__|\|\||\[\[[^\]]*\]\]/g, '').replace(/\s+/g, '').toLowerCase();
+class FormulaError extends Error {}
+const MAT_FUNCS = {
+  ROUND: (x, d = 0) => { const p = 10 ** d; return Math.round(x * p) / p; },
+  ROUNDUP: (x, d = 0) => { const p = 10 ** d; return Math.sign(x) * Math.ceil(Math.abs(x) * p - 1e-9) / p; },
+  ROUNDDOWN: (x, d = 0) => { const p = 10 ** d; return Math.sign(x) * Math.floor(Math.abs(x) * p + 1e-9) / p; },
+  MAX: (...a) => Math.max(...a), MIN: (...a) => Math.min(...a), ABS: x => Math.abs(x), SQRT: x => Math.sqrt(x),
+};
+// 式 → { value, error }。value が NaN で error が空なら「まだ入力していない欄がある」
+function evalFormula(src, env) {
+  const raw = String(src || '').trim().replace(/^[=＝]/, '');
+  if (!raw.trim()) return { value: NaN, error: '式が空です' };
+  // [[ ]] は先に取り出しておく（中の文字を計算の記号として読まないため）
+  const toks = [];
+  const text = raw.replace(TOKEN_RE, (m, inner) => { toks.push(parseToken(inner)); return `\u0001${toks.length - 1}\u0001`; })
+    .normalize('NFKC').replace(/×/g, '*').replace(/÷/g, '/').replace(/[−–—]/g, '-');
+  let i = 0;
+  const peek = () => { while (text[i] === ' ' || text[i] === '\t') i++; return text[i]; };
+  const fail = msg => { throw new FormulaError(msg); };
+  function primary() {
+    const ch = peek();
+    if (ch === undefined) fail('式が途中で終わっています');
+    if (ch === '(') { i++; const v = expr(); if (peek() !== ')') fail('「)」が足りません'); i++; return v; }
+    if (ch === '\u0001') { const j = text.indexOf('\u0001', i + 1); const t = toks[+text.slice(i + 1, j)]; i = j + 1; return t.value.trim() === '' ? NaN : (isNaN(num(t.value)) ? fail(`[[${t.label}]] に数字でない値（${t.value}）が入っています`) : num(t.value)); }
+    if (ch === '{') {
+      const j = text.indexOf('}', i);
+      if (j < 0) fail('「}」が足りません（試薬名は {Tris} のように書きます）');
+      const name = text.slice(i + 1, j); i = j + 1;
+      return env.ref(name);
+    }
+    const m = text.slice(i).match(/^(\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?/i);
+    if (m) { i += m[0].length; let v = parseFloat(m[0]); if (peek() === '%') { i++; v /= 100; } return v; }
+    const w = text.slice(i).match(/^[A-Za-z_]+/);
+    if (w) {
+      const name = w[0].toUpperCase(); i += w[0].length;
+      if (name === 'N' && peek() !== '(') return env.N;
+      const fn = MAT_FUNCS[name];
+      if (!fn) fail(`「${w[0]}」は使えません（使える関数：${Object.keys(MAT_FUNCS).join('・')}、作製量は N）`);
+      if (peek() !== '(') fail(`${name} の後ろに「(」が必要です`);
+      i++;
+      const args = [];
+      if (peek() !== ')') { args.push(expr()); while (peek() === ',') { i++; args.push(expr()); } }
+      if (peek() !== ')') fail(`${name}( の「)」が足りません`);
+      i++;
+      if (!args.length) fail(`${name}( ) の中に数を書いてください`);
+      return fn(...args);
+    }
+    fail(`「${ch}」は式に使えません`);
+  }
+  function unary() { const ch = peek(); if (ch === '-') { i++; return -unary(); } if (ch === '+') { i++; return unary(); } return power(); }
+  function power() { const b = primary(); if (peek() === '^') { i++; return b ** unary(); } return b; }
+  function term() { let v = unary(); for (;;) { const ch = peek(); if (ch === '*') { i++; v *= unary(); } else if (ch === '/') { i++; const d = unary(); v = d === 0 ? fail('0 で割っています') : v / d; } else return v; } }
+  function expr() { let v = term(); for (;;) { const ch = peek(); if (ch === '+') { i++; v += term(); } else if (ch === '-') { i++; v -= term(); } else return v; } }
+  try {
+    const v = expr();
+    if (peek() !== undefined) fail(peek() === ')' ? '「(」が足りません' : `「${peek()}」の所がおかしいです（* や + が抜けていませんか）`);
+    return { value: v, error: '' };
+  } catch (e) {
+    if (e instanceof FormulaError) return { value: NaN, error: e.message };
+    throw e;
+  }
+}
+// 試薬と量の各行の量（その行の単位のまま）。式の行は、ほかの行を {試薬名} で使える
+function matAmounts(b, c = matCompute(b)) {
+  const out = b.rows.map(() => null), busy = new Set();
+  const keyIdx = {};
+  b.rows.forEach((r, j) => { const k = matNameKey(r.name); if (k && !(k in keyIdx)) keyIdx[k] = j; });
+  const one = j => {
+    if (out[j]) return out[j];
+    const r = b.rows[j], kind = r.kind || 'calc';
+    let v = NaN, error = '';
+    if (kind === 'calc') v = num(r.per1) * c.factor;
+    else if (kind === 'rest') v = c.restPer1 * c.factor;
+    else if (kind === 'vol' || kind === 'ratio') {
+      const k = kind === 'ratio' ? num(r.per1) : 1, mu = c.vol ? c.vi.mu : null;
+      v = c.n * k * (mu && VOL_UNITS[r.unit] ? VOL_UNITS[mu] / VOL_UNITS[r.unit] : 1);
+    } else if (kind === 'text') v = num(String(r.value || '').replace(TOKEN_RE, (m, inner) => parseToken(inner).value));
+    else if (kind === 'formula') {
+      if (busy.has(j)) return { v: NaN, error: '式が自分自身を使っています（ぐるぐる回る参照）' };
+      busy.add(j);
+      const res = evalFormula(r.formula, {
+        N: c.n,
+        ref: name => {
+          const k = matNameKey(name);
+          if (!(k in keyIdx)) throw new FormulaError(`{${name}} という試薬が見つかりません（試薬名を変えたときは、式も直してください）`);
+          if (busy.has(keyIdx[k])) throw new FormulaError(`{${name}} を使うと、式がぐるぐる回ってしまいます（自分自身を使っていませんか）`);
+          const o = one(keyIdx[k]);
+          if (o.error) throw new FormulaError(`{${name}} の式にエラーがあります`);
+          return o.v;
+        },
+      });
+      busy.delete(j);
+      v = res.value; error = res.error;
+    }
+    return (out[j] = { v, error });
+  };
+  b.rows.forEach((_, j) => one(j));
+  return out;
+}
+// 式を、印刷で読める形に（{Tris} → Tris、* → ×、/ → ÷、N → 作製量）
+function formulaReadable(src, b) {
+  return String(src || '').trim().replace(/^[=＝]/, '').replace(TOKEN_RE, (m, inner) => { const t = parseToken(inner); return t.value !== '' ? t.value : t.label || '□'; })
+    .replace(/\{([^}]*)\}/g, '$1').replace(/\bN\b/g, b.mode === 'volume' ? '作製量' : (b.nunit || 'サンプル') + '数').replace(/\*/g, '×').replace(/\//g, '÷');
+}
 function renderMaterials(b, bp, ctx) {
   const c = matCompute(b);
   const nHtml = ctx.mode === 'fill'
@@ -355,8 +463,23 @@ function renderMaterials(b, bp, ctx) {
     return `<span class="vf calc">${fmtNum(per1 * c.factor)}</span>${esc(unit)}`;
   };
   let rows = '';
+  const amounts = b.rows.some(r => r.kind === 'formula') ? matAmounts(b, c) : null;
   b.rows.forEach((r, i) => {
     const kind = r.kind || 'calc';
+    if (kind === 'formula') {
+      const rp = `${bp}.rows.${i}`, o = amounts[i];
+      const a = isNaN(o.v) ? `<span class="vf blank" style="min-width:3em">&nbsp;</span>${esc(r.unit || '')}` : `<span class="vf calc">${fmtNum(o.v)}</span>${esc(r.unit || '')}`;
+      // 毎回入力する欄（[[原液濃度]] など）は、右側に「原液濃度 □」の形で出す（記録の入力画面では黄色の欄）
+      const toks = [...String(r.formula || '').matchAll(TOKEN_RE)];
+      const tokLine = toks.length ? inlineFmt(toks.map(m => `${parseToken(m[1]).label} ${m[0]}`).join('、'), { ...ctx, path: `${rp}.formula` }) : '';
+      let refHtml = r.ref ? inlineFmt(r.ref, { ...ctx, path: `${rp}.ref` }) : '';
+      if (!r.ref && r.showf) refHtml = `（${esc(formulaReadable(r.formula, b))}）`;
+      if (tokLine && (ctx.mode === 'fill' || !r.showf)) refHtml += `（${tokLine}）`;
+      if (o.error && ctx.mode === 'preview') refHtml += `<span class="mat-err">⚠ 式：${esc(o.error)}</span>`;
+      const bullet = r.nobullet ? '' : '・';
+      rows += `<tr><td class="nm" style="padding-left:${1 + (+r.indent || 0)}em">${bullet}${inlineFmt(r.name, { ...ctx, path: `${rp}.name` })}</td><td>：</td><td class="amt">${a}</td><td>${refHtml}</td><td class="note">${inlineFmt(r.note || '', { ...ctx, path: `${rp}.note` })}</td></tr>`;
+      return;
+    }
     const rp = `${bp}.rows.${i}`;
     let a = '', ref = '';
     const unitRef = r.unit + (c.vol ? c.vi.per : '');
@@ -435,21 +558,98 @@ function renderDilution(b, bp, ctx) {
   const table = `<table class="grid dil-t${hasNote ? '' : ' no-note'}" data-part="table"><tr class="hr"><td>No.</td><td>希釈</td><td>濃度</td><td>鋳型量<br>(1反応)</td><td>前の液</td><td>${dil}</td><td>作製量</td><td>メモ</td></tr>${rows}</table>`;
   return `<div class="dil">${head}${table}</div>` + (ctx.mode === 'fill' ? `<details class="fig-ed no-print"><summary>この表を編集（倍率・段数・作製量など）</summary>${dilEdHtml(b, bp)}</details>` : '');
 }
+// ---------- 段階希釈：編集欄（印刷の様式とは別。見やすさ優先） ----------
+//   左＝入力、右＝結果（入力するとすぐ変わる）、下＝チューブの並び。段ごとの設定はたたんでおく
 function dilEdHtml(b, bp) {
-  return `<div class="row">見出し ${inp(bp + '.label', b.label, '鋳型DNA', '110px')} 名前 ${inp(bp + '.name', b.name, '例：pUC19', '140px')}
-    原液の濃度 ${inp(bp + '.conc', b.conc, '空欄＝毎回入力', '90px')}
-    <select data-bind="${bp}.conc_unit">${['ug/uL', 'ng/uL', 'pg/uL', 'fg/uL'].map(u => `<option ${(b.conc_unit || 'ng/uL') === u ? 'selected' : ''}>${u}</option>`).join('')}</select>
-    1反応あたり ${inp(bp + '.per_rxn', b.per_rxn, '1', '50px')} uL</div>
-    <div class="row" style="margin-top:6px">希釈倍率 ${inp(bp + '.factor', b.factor, '10', '50px')} 倍ずつ
-    段数 <input type="number" min="0" max="20" data-bind="${bp}.steps" data-num="1" data-resize="1" value="${(b.rows || []).length}" style="width:60px">
-    各チューブの作製量（共通） ${inp(bp + '.make', b.make, '100', '60px')} uL
-    希釈液 ${inp(bp + '.diluent', b.diluent, '1/10TE', '80px')}
-    番号 <select data-bind="${bp}.marks"><option value="circle" ${b.marks !== 'num' ? 'selected' : ''}>①②③</option><option value="num" ${b.marks === 'num' ? 'selected' : ''}>1 2 3</option></select>
-    <label><input type="checkbox" data-bind="${bp}.show_stock" ${b.show_stock !== false ? 'checked' : ''}> 原液の行を表示</label></div>
-    <table class="ed" style="margin-top:6px"><tr><th>段</th><th>倍率（空欄＝共通）</th><th>作製量 uL（空欄＝共通）</th><th>メモ（レーン番号など）</th></tr>
-    ${(b.rows || []).map((r, k) => `<tr><td>${k + 1}</td><td>${inp(`${bp}.rows.${k}.f`, r.f, b.factor || '10', '70px')}</td><td>${inp(`${bp}.rows.${k}.make`, r.make, b.make || '100', '70px')}</td><td>${inp(`${bp}.rows.${k}.note`, r.note, '例：レーン2')}</td></tr>`).join('')}</table>
-    <div class="muted">表の「前の液」は、ひとつ前のチューブから取る量です（その段の作製量 ÷ 倍率）。残りを希釈液で合わせます。前のチューブの液が足りるか（作製量 − 次の段で取る量 − 反応に使う量）も確認してください。</div>`;
+  const fld = (label, body, hint = '') => `<div class="dil-f"><span class="dil-l">${label}</span><span class="dil-in">${body}</span>${hint ? `<span class="dil-hint">${hint}</span>` : ''}</div>`;
+  const box = (bind, val, ph, extra = '') => `<input type="text" data-bind="${bind}" value="${esc(val ?? '')}" placeholder="${esc(ph)}" ${extra}>`;
+  const unit = t => `<span class="dil-u">${t}</span>`;
+  const n = (b.rows || []).length;
+  const custom = (b.rows || []).some(r => r.f !== '' && r.f != null || r.make !== '' && r.make != null || r.note);
+  return `<div class="dil-ed" data-dilbp="${bp}">
+    <div class="dil-cols">
+      <div class="dil-card dil-input">
+        <div class="dil-card-h"><span aria-hidden="true">✏️</span> 入力</div>
+        <div class="dil-grid">
+          ${fld('見出し', box(bp + '.label', b.label, '鋳型DNA'))}
+          ${fld('名前（任意）', box(bp + '.name', b.name, '例：pUC19'))}
+          ${fld('原液の濃度', box(bp + '.conc', b.conc, '空欄＝毎回入力') + `<select data-bind="${bp}.conc_unit" class="dil-u">${['ug/uL', 'ng/uL', 'pg/uL', 'fg/uL'].map(u => `<option ${(b.conc_unit || 'ng/uL') === u ? 'selected' : ''}>${u}</option>`).join('')}</select>`, '空欄にすると、記録を書くときに毎回入力')}
+          ${fld('1反応に使う量', box(bp + '.per_rxn', b.per_rxn, '1') + unit('uL'))}
+          ${fld('1段あたりの希釈', unit('1 :') + box(bp + '.factor', b.factor, '10'), '例：10 → 10倍ずつ薄める')}
+          ${fld('段数', `<button type="button" class="dil-step" data-dilstep="-1" aria-label="1段へらす">−</button><input type="number" min="0" max="20" data-bind="${bp}.steps" data-num="1" data-resize="1" value="${n}" class="dil-n"><button type="button" class="dil-step" data-dilstep="1" aria-label="1段ふやす">＋</button>`)}
+          ${fld('各チューブの作製量', box(bp + '.make', b.make, '100') + unit('uL'))}
+          ${fld('希釈液', box(bp + '.diluent', b.diluent, '1/10TE'))}
+        </div>
+        <div class="dil-opts">
+          <span class="dil-l">番号</span><select data-bind="${bp}.marks"><option value="circle" ${b.marks !== 'num' ? 'selected' : ''}>①②③</option><option value="num" ${b.marks === 'num' ? 'selected' : ''}>1 2 3</option></select>
+          <label class="dil-switch"><input type="checkbox" data-bind="${bp}.show_stock" ${b.show_stock !== false ? 'checked' : ''}><span class="dil-sw" aria-hidden="true"></span>原液の行も印刷</label>
+        </div>
+      </div>
+      <div class="dil-card dil-result">
+        <div class="dil-card-h"><span aria-hidden="true">📋</span> 結果<span class="dil-live-note">入力するとすぐ変わります</span></div>
+        <div class="dil-live-sum">${dilSummaryHtml(b)}</div>
+      </div>
+    </div>
+    <div class="dil-card dil-tubes-card"><div class="dil-card-h"><span aria-hidden="true">🧪</span> チューブの並び</div><div class="dil-live-tubes">${dilTubesHtml(b)}</div></div>
+    <details class="dil-steps"${custom ? ' open' : ''}><summary>段ごとに変える（倍率・作製量・メモ）<span class="muted">― ふだんは空欄のままでOK（空欄＝上の共通の値）</span></summary>
+      <table class="ed dil-st"><tr><th>段</th><th>倍率</th><th>作製量 uL</th><th>メモ（レーン番号など）</th></tr>
+      ${(b.rows || []).map((r, k) => `<tr><td class="dil-no">${dilNo(b, k)}</td><td>${inp(`${bp}.rows.${k}.f`, r.f, b.factor || '10', '70px')}</td><td>${inp(`${bp}.rows.${k}.make`, r.make, b.make || '100', '70px')}</td><td>${inp(`${bp}.rows.${k}.note`, r.note, '例：レーン2')}</td></tr>`).join('')}</table>
+    </details>
+  </div>`;
 }
+const dilNo = (b, k) => k < 0 ? '原液' : (b.marks === 'num' ? String(k + 1) : '①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'[k] || String(k + 1));
+// 結果のまとめ（最終濃度・1段あたり・希釈液の合計・足りない段）
+function dilSummaryHtml(b) {
+  const d = dilCompute(b), rows = d.rows, last = rows[rows.length - 1];
+  const item = (label, val, sub = '') => `<div class="dil-r"><span>${label}</span><b>${val}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
+  if (!rows.length) return '<p class="dil-empty">段数を 1 以上にすると、ここに結果が出ます。</p>';
+  const same = rows.every(r => r.take === rows[0].take && r.dil === rows[0].dil);
+  const sumDil = rows.reduce((t, r) => t + (isNaN(r.dil) ? 0 : r.dil), 0);
+  const short = rows.filter(r => r.short);
+  let h = '';
+  h += item('最終濃度', isNaN(d.c0) ? '<span class="dil-wait">原液の濃度を入れると出ます</span>' : esc(fmtAmt(last.c, '/uL')), `原液の 1/${esc(fmtNum(last.total))}（${rows.length}段）`);
+  if (!isNaN(d.v) && !isNaN(d.c0)) h += item('1反応あたりの鋳型量（最後の段）', esc(fmtAmt(last.amt)));
+  h += item('1段あたり（前の液 ＋ 希釈液）', same && !isNaN(rows[0].take) ? `${esc(fmtNum(rows[0].take))} ＋ ${esc(fmtNum(rows[0].dil))} uL` : '段ごとに違います', same ? '' : '下の「チューブの並び」で確認');
+  h += item(`必要な${esc(b.diluent || '希釈液')}の合計`, `${esc(fmtNum(sumDil))} uL`, '少し多めに用意すると安心');
+  h += short.length
+    ? `<div class="dil-warn">⚠ ${short.map(r => dilNo(b, r.k)).join('・')} の液が足りません。次の段で取る量と反応に使う量が、作製量より多くなっています（作製量をふやすか、1段あたりの希釈を変えてください）。</div>`
+    : '<div class="dil-ok">✓ どの段も液は足ります</div>';
+  return h;
+}
+// チューブの並び（だんだん色が薄くなる）
+function dilTubesHtml(b) {
+  const d = dilCompute(b), rows = d.rows;
+  if (!rows.length) return '<p class="dil-empty">段数を 1 以上にすると、チューブが並びます。</p>';
+  const tube = (op, label, conc, sub, warn) => `<div class="dil-tube${warn ? ' short' : ''}"><svg viewBox="0 0 40 92" aria-hidden="true"><rect x="5" y="2" width="30" height="9" rx="3" class="cap"/><path d="M8 13 H32 V50 L22.5 86 Q20 91 17.5 86 L8 50 Z" class="glass"/><path d="M9 34 H31 V50 L22 84 Q20 88 18 84 L9 50 Z" class="liq" style="fill-opacity:${op}"/></svg>
+    <b>${label}</b><span>${conc}</span><small>${sub}</small></div>`;
+  const arrow = take => `<div class="dil-arrow"><span>${isNaN(take) ? '？' : esc(fmtNum(take)) + ' uL'}</span><svg viewBox="0 0 60 22" aria-hidden="true"><path d="M3 16 Q30 -4 55 14"/><path d="M48 8 L56 14 L47 18"/></svg><small>移す</small></div>`;
+  const n = rows.length;
+  let h = tube(1, '原液', isNaN(d.c0) ? '濃度？' : esc(fmtAmt(d.c0, '/uL')), b.show_stock !== false ? '' : '（印刷しない）', false);
+  rows.forEach((r, k) => {
+    h += arrow(r.take);
+    h += tube(Math.max(0.1, 0.85 * (1 - (k + 1) / (n + 1)) + 0.1), `${dilNo(b, k)} 1/${esc(fmtNum(r.total))}`, isNaN(r.c) ? '' : esc(fmtAmt(r.c, '/uL')), isNaN(r.dil) ? '' : `${esc(b.diluent || '希釈液')} ${esc(fmtNum(r.dil))} uL${r.short ? '<br><em>液が足りない</em>' : ''}`, r.short);
+  });
+  return `<div class="dil-tubes">${h}</div>`;
+}
+// 入力するたびに、結果とチューブの並びだけを描き直す（入力欄はそのまま）
+function refreshDil(root, doc, t) {
+  const w = t.closest && t.closest('[data-dilbp]');
+  if (!w) return;
+  const b = getPath(doc, w.dataset.dilbp);
+  if (!b) return;
+  w.querySelector('.dil-live-sum').innerHTML = dilSummaryHtml(b);
+  w.querySelector('.dil-live-tubes').innerHTML = dilTubesHtml(b);
+}
+// 段数の −／＋：数の欄を書き換えて、ふつうに入力したのと同じ扱いにする
+document.addEventListener('click', e => {
+  const btn = e.target.closest && e.target.closest('[data-dilstep]');
+  if (!btn) return;
+  const input = btn.parentElement.querySelector('.dil-n');
+  const v = Math.max(0, Math.min(20, (parseInt(input.value, 10) || 0) + +btn.dataset.dilstep));
+  input.value = v;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+});
 // ---------- Gibson assembly（断片量の計算） ----------
 //   分子量(g/mol) = 長さ(bp) × 660、モル(pmol) = 質量(ng) ÷ 分子量 × 1000
 //   vector は質量を固定（初期値 50ng）、insert は vector のモル × 比率（初期値 1）
@@ -1118,6 +1318,10 @@ function bindMarkupBar(root) {
     wrapSel(...MARKS[btn.dataset.mk]);
   });
 }
+// 試薬の行の「種類」の選択欄
+function matKindSel(rp, r) {
+  return `<select data-bind="${rp}.kind">${[['calc', '計算'], ['rest', '残り(合計−他)'], ['text', '固定・空欄'], ['vol', '作製量と同じ（メスアップ等）'], ['ratio', '作製量 × 割合'], ['formula', '式（自分で決める）']].map(([v, l]) => `<option value="${v}" ${(r.kind || 'calc') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+}
 function ta(bind, val, rows) {
   const n = Math.max(rows || 3, String(val || '').split('\n').length + 1);
   return `<textarea data-bind="${bind}" rows="${Math.min(n, 30)}">${esc(val || '')}</textarea>`;
@@ -1152,16 +1356,29 @@ function blockEditorHtml(b, i, n) {
         合計(${b.mode === 'volume' ? 'あたり' : '1量'}) ${inp(bp + '.total', b.total, '例 10', '60px')} ${inp(bp + '.total_unit', b.total_unit, 'uL', '40px')}
         字下げ ${inp(bp + '.indent', b.indent, '0', '40px')}</div>
         <table class="ed"><tr><th>試薬名</th><th>種類</th><th>${b.mode === 'volume' ? esc(matVolInfo(b).per.slice(1)) + 'あたり' : '1量'}</th><th>単位</th><th>固定の量・( )内の文字</th><th>備考（右側）</th><th>字下げ</th><th></th></tr>
-        ${b.rows.map((r, j) => {
+        ${(() => { const am = b.rows.some(r => r.kind === 'formula') ? matAmounts(b) : null; return b.rows.map((r, j) => {
           const rp = `${bp}.rows.${j}`;
+          if (r.kind === 'formula') {
+            const o = am[j];
+            const msg = o.error ? `<div class="mat-err">⚠ ${esc(o.error)}</div>`
+              : `<div class="muted">${isNaN(o.v) ? '＝（作製量や毎回入力する欄が空なので、記録を書くときに計算されます）' : `＝ ${fmtNum(o.v)} ${esc(r.unit || '')}（いまの作製量・既定値で計算）`}</div>`;
+            return `<tr><td>${inp(rp + '.name', r.name)}</td>
+          <td>${matKindSel(rp, r)}</td>
+          <td class="muted nowrap">↓ 下の式</td><td>${inp(rp + '.unit', r.unit, '', '44px')}</td>
+          <td>${inp(rp + '.ref', r.ref, '（空欄＝自動）')}<label class="muted nowrap"><input type="checkbox" data-bind="${rp}.showf" data-rerender="1" ${r.showf ? 'checked' : ''}> 式を印刷</label></td>
+          <td>${inp(rp + '.note', r.note)}</td><td>${inp(rp + '.indent', r.indent, '', '32px')}</td>
+          <td style="white-space:nowrap"><button type="button" class="small" data-act="rowup" data-path="${bp}.rows" data-j="${j}">↑</button><button type="button" class="small" data-act="rowdel" data-path="${bp}.rows" data-j="${j}">×</button></td></tr>
+          <tr class="fx-row"><td colspan="8"><div class="fx-wrap"><span class="fx" title="式（Excel のように = で始める）">fx</span>${inp(rp + '.formula', r.formula, '例 =N*0.5*1.1　（N＝作製量、{試薬名}＝その行の量、[[原液濃度]]＝毎回入力する欄）', '100%').replace('<input', '<input data-rerender="1" spellcheck="false"')}</div>${msg}</td></tr>`;
+          }
           return `<tr><td>${inp(rp + '.name', r.name)}</td>
-          <td><select data-bind="${rp}.kind">${[['calc', '計算'], ['rest', '残り(合計−他)'], ['text', '固定・空欄'], ['vol', '作製量と同じ（メスアップ等）'], ['ratio', '作製量 × 割合']].map(([v, l]) => `<option value="${v}" ${(r.kind || 'calc') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+          <td>${matKindSel(rp, r)}</td>
           <td>${r.kind === 'vol' ? '<span class="muted">作製量</span>' : inp(rp + '.per1', r.per1, r.kind === 'ratio' ? '割合 例 0.5' : '', '60px')}</td><td>${inp(rp + '.unit', r.unit, '', '44px')}</td>
           <td>${(r.kind === 'text') ? inp(rp + '.value', r.value, '[[ ]] で空欄') : ''}${(r.kind === 'text' || r.kind === 'vol' || r.kind === 'ratio') ? inp(rp + '.ref', r.ref, r.kind === 'text' ? '（例）目安：…' : '（例）までメスアップ') : ''}</td>
           <td>${inp(rp + '.note', r.note)}</td><td>${inp(rp + '.indent', r.indent, '', '32px')}</td>
           <td style="white-space:nowrap"><button type="button" class="small" data-act="rowup" data-path="${bp}.rows" data-j="${j}">↑</button><button type="button" class="small" data-act="rowdel" data-path="${bp}.rows" data-j="${j}">×</button></td></tr>`;
-        }).join('')}</table>
-        <button type="button" class="small" data-act="rowadd" data-path="${bp}.rows">＋ 試薬を追加</button>`;
+        }).join(''); })()}</table>
+        <button type="button" class="small" data-act="rowadd" data-path="${bp}.rows">＋ 試薬を追加</button>
+        ${b.rows.some(r => r.kind === 'formula') ? '<div class="muted fx-help">式の書き方：<b>N</b>＝作製量（サンプル数）、<b>{試薬名}</b>＝その行の量、<b>[[原液濃度]]</b>＝記録を書くときに毎回入力する欄。+ − * / ^ ( ) と % が使え、関数は ROUND・ROUNDUP・ROUNDDOWN・MAX・MIN・ABS・SQRT。くわしくは「書き方のヘルプ」の「試薬の式」。</div>' : ''}`;
       break;
     }
     case 'table':
@@ -1234,6 +1451,7 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
     const t = e.target;
     if (!t.dataset.bind) return;
     applyBind(doc, t);
+    refreshDil(el, doc, t);
     if (t.dataset.bind === 'kana' && e.type === 'input') doc.kana_manual = !!t.value.trim();   // 自分で直したら自動で上書きしない（空にすると自動に戻る）
     if (t.dataset.live) { refreshGelPreview(el, doc, t); bindGelDrag(el, doc, () => { render(); onChange(); }); }
     if (e.type === 'change' && (t.tagName === 'SELECT' || t.dataset.resize || t.dataset.live || t.dataset.rerender)) render();
@@ -2890,6 +3108,7 @@ function recordEditor(rec, id, base) {
     const t = e.target;
     if (tab === 'fill' && t.dataset.bind) {
       applyBind(doc, t); dirty = true; upd();
+      refreshDil(body, doc, t);
       if (t.dataset.live) { refreshGelPreview(body, doc, t); bindGelDrag(body, doc, () => { dirty = true; drawFill(); }); }
       return;
     }
@@ -3262,7 +3481,7 @@ function viewHelp() {
     <div><h2>書き方のヘルプ</h2><p class="hx-sub">はじめての人は <b>①「3ステップ」</b> → <b>②「練習帳」</b> の順に見ると、すぐ使えます。</p></div>
     <input type="text" id="hxq" placeholder="やりたいことで探す（例：太字、赤、矢印、そろえる）" aria-label="ヘルプを探す">
   </div>
-  <nav class="hx-toc" aria-label="目次">${[['flow', '3ステップ'], ['try', '練習帳'], ['var', '可変欄'], ['fmt', '文字の飾り'], ['align', '縦をそろえる'], ['steps', '操作手順の矢印'], ['group', 'かっこ・まとめ'], ['sub', '上付き・下付き'], ['keys', 'ショートカット'], ['faq', '困ったとき']]
+  <nav class="hx-toc" aria-label="目次">${[['flow', '3ステップ'], ['try', '練習帳'], ['var', '可変欄'], ['fmt', '文字の飾り'], ['align', '縦をそろえる'], ['steps', '操作手順の矢印'], ['group', 'かっこ・まとめ'], ['sub', '上付き・下付き'], ['fx', '試薬の式'], ['keys', 'ショートカット'], ['faq', '困ったとき']]
     .map(([id, t]) => `<button type="button" class="hx-chip" data-jump="hx-${id}">${t}</button>`).join('')}</nav>
   <p class="hx-none muted" hidden>見つかりませんでした。別の言葉で探すか、目次から選んでください。</p>
 
@@ -3318,6 +3537,27 @@ function viewHelp() {
   ${sec('sub', '🧪', '上付き・下付き：化学式は自動', 'よく使う形は自動で直ります。思いどおりにならないときだけ、手で指定します。', `
     <table class="hx-table"><tr><th>書き方</th><th>印刷では</th><th>どうなる</th><th>手で付けるとき</th></tr>
     ${autoRows.map(([s, m, k]) => `<tr data-hx><td>${code(s)}</td><td>${ex(s)}</td><td>${m}</td><td class="nowrap">${k === '自動' ? '<span class="hx-badge">自動</span>' : kbd(k)}</td></tr>`).join('')}</table>`)}
+
+  ${sec('fx', '🧮', '試薬の式：計算のしかたを自分で決める（Excel のように）', '「試薬と量（自動計算）」ブロックで、試薬の行の「種類」を<b>「式（自分で決める）」</b>にすると、Excel のように <b>=</b> で始まる式で量を決められます。印刷には計算した数字だけが出ます。', `
+    <div class="hx-pair"><div><div class="hx-cap">編集欄（作製量 440 mL、1Lあたりで計算）</div><table class="hx-table hx-fxt"><tr><th>試薬名</th><th>種類</th><th>1Lあたり／式</th></tr>
+      <tr><td>1M Tris-HCl</td><td>計算</td><td>50 mL</td></tr><tr><td>5M NaCl</td><td>計算</td><td>20 mL</td></tr>
+      <tr><td>EtBr</td><td>式</td><td>${code('=[[終濃度=0.5]]*N/[[原液濃度=10]]')} µL</td></tr>
+      <tr><td>水</td><td>式</td><td>${code('=N-{1M Tris-HCl}-{5M NaCl}')} mL</td></tr></table></div>
+      <div class="hx-arrow" aria-hidden="true">→</div><div><div class="hx-cap">印刷では</div>${sheet(renderMaterials({ type: 'materials', label: '〇バッファー', mode: 'volume', base: 1, base_unit: 'L', make_unit: 'mL', n: '440', rows: [
+        { name: '1M Tris-HCl', kind: 'calc', per1: '50', unit: 'mL' }, { name: '5M NaCl', kind: 'calc', per1: '20', unit: 'mL' },
+        { name: 'EtBr', kind: 'formula', formula: '=[[終濃度=0.5]]*N/[[原液濃度=10]]', unit: 'µL' }, { name: '水', kind: 'formula', formula: '=N-{1M Tris-HCl}-{5M NaCl}', unit: 'mL' }] }, 'hx', { mode: 'print', chem: true }))}</div></div>
+    <table class="hx-table"><tr><th>書けるもの</th><th>例</th><th>意味</th></tr>
+      <tr data-hx><td><b>N</b></td><td>${code('=N*0.5')}</td><td>作製量（「1量 × サンプル数」のときはサンプル数）</td></tr>
+      <tr data-hx><td><b>{試薬名}</b></td><td>${code('=N-{Tris}-{NaCl}')}</td><td>同じブロックのほかの行の量（その行の単位のまま）。試薬名を変えたら式も直す</td></tr>
+      <tr data-hx><td><b>[[ ]]</b></td><td>${code('=[[終濃度=10]]*N/[[原液濃度]]')}</td><td>記録を書くときに毎回入力する黄色の欄。= の後ろはいつもの値</td></tr>
+      <tr data-hx><td>+ − * / ^ ( )</td><td>${code('=(N+2)*1.1')}</td><td>足す・引く・掛ける・割る・累乗・かっこ（× ÷ と全角でも可）</td></tr>
+      <tr data-hx><td>%</td><td>${code('=N*10%')}</td><td>10% は 0.1</td></tr>
+      <tr data-hx><td>ROUNDUP(数, 桁)</td><td>${code('=ROUNDUP(N*0.37, 1)')}</td><td>切り上げ（桁を省くと整数）。ROUND＝四捨五入、ROUNDDOWN＝切り捨て</td></tr>
+      <tr data-hx><td>MAX(…)・MIN(…)</td><td>${code('=MAX(N*0.01, 1)')}</td><td>いちばん大きい・小さい数（例：最低でも 1）</td></tr>
+      <tr data-hx><td>ABS・SQRT</td><td>${code('=SQRT(N)')}</td><td>絶対値・平方根</td></tr></table>
+    <ul class="hx-list"><li data-hx>式の欄の下に、いまの作製量で計算した結果が出ます。書き間違いがあると、どこがおかしいかが<b>赤字</b>で出ます（印刷には出ません）。</li>
+      <li data-hx>「式を印刷」にチェックを入れると、量の右に（10×作製量÷原液濃度）のように式も印刷されます。</li>
+      <li data-hx>[[ ]] を使った式は、記録を書く画面で量の右に黄色の欄が出ます。入れると量がすぐ計算し直されます。</li></ul>`)}
 
   ${sec('keys', '⌨️', 'ショートカット', 'ボタンにマウスを乗せても、同じ説明とショートカットが出ます。', `
     <div class="hx-keys">${keys.map(([k, t]) => `<div class="hx-key" data-hx><span class="nowrap">${kbd(k)}</span><span>${t}</span></div>`).join('')}</div>`)}

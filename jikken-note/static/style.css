@@ -643,3 +643,93 @@ kbd { display: inline-block; min-width: 1.6em; padding: 1px 6px; font: 700 12px/
 .hx-try-out .sheet.hx-sheet { min-height: 220px; }
 .hx-empty { padding: 20px; border: 1.5px dashed var(--line); border-radius: 10px; min-height: 220px; margin: 0; }
 @media screen and (max-width: 900px) { .hx-try-grid { grid-template-columns: 1fr; } }
+
+/* ===== 試薬と量：式（自分で決める）===== */
+.fx-wrap { display: flex; align-items: center; gap: 6px; }
+.blk table.ed tr.fx-row td { padding: 0 3px 8px; }
+.fx-wrap .fx { font: italic 700 13px/1 Georgia, serif; color: var(--accent); padding: 0 2px; }
+.fx-wrap input[data-bind$=".formula"] { flex: 1; font-family: Consolas, "BIZ UDGothic", monospace; }
+.mat-err { color: #c0263c; font-size: 12px; font-family: var(--ui); font-weight: 700; }
+.sheet .mat-err { margin-left: 6px; }
+.fx-help { margin-top: 6px; line-height: 1.7; }
+/* 編集欄の表（試薬と量など）が編集の列からはみ出さないように */
+.blk table.ed th { white-space: normal; word-break: keep-all; font-size: 12px; }
+.blk table.ed select { max-width: 10em; text-overflow: ellipsis; }
+.blk table.ed td:first-child input[type=text] { min-width: 7em; }
+.blk table.ed { display: block; overflow-x: auto; max-width: 100%; }
+.blk select, .blk input[type=text] { max-width: 100%; }
+.blk-head { flex-wrap: wrap; row-gap: 4px; } .blk-tools { margin-left: auto; }
+
+/* ===== 段階希釈：編集欄（印刷の様式は変えない）===== */
+.dil-ed { font-family: var(--ui); font-size: 14px; line-height: 1.5; color: var(--ink, #222); }
+.dil-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px; margin-bottom: 12px; }
+.dil-card { border: 1.5px solid var(--line); border-radius: 14px; background: #fff; overflow: hidden; }
+.dil-card-h { display: flex; align-items: center; gap: 8px; padding: 9px 14px; font-weight: 700; font-size: 15px; background: #f5f4f8; border-bottom: 1.5px solid var(--line); }
+.dil-live-note { margin-left: auto; font-size: 11px; font-weight: 400; color: var(--sub, #6b7785); }
+.dil-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px 14px; padding: 14px; }
+.dil-f { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.dil-l { font-weight: 700; font-size: 13px; }
+.dil-in { display: flex; align-items: stretch; min-width: 0; }
+.dil-in > input[type=text], .dil-in > input[type=number] { flex: 1; min-width: 0; height: 40px; font-size: 16px; border-radius: 10px; }
+.dil-in > .dil-u + input, .dil-in > input + .dil-u, .dil-in > input + select.dil-u { border-radius: 0; }
+.dil-in > input:first-child:not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+.dil-in > .dil-u { display: inline-flex; align-items: center; padding: 0 10px; font-weight: 700; font-size: 13px; background: var(--accent-soft, #f1ebff); border: 1.5px solid var(--line); color: #4a2fa0; white-space: nowrap; }
+.dil-in > input + .dil-u, .dil-in > input + select.dil-u { border-left: none; border-radius: 0 10px 10px 0; }
+.dil-in > .dil-u:first-child { border-right: none; border-radius: 10px 0 0 10px; }
+.dil-in > .dil-u:first-child + input { border-radius: 0 10px 10px 0; }
+.dil-in > select.dil-u { height: 40px; padding: 0 6px; max-width: none; }
+.dil-hint { font-size: 11px; color: var(--sub, #6b7785); }
+.dil-step { width: 40px; height: 40px; padding: 0; font-size: 20px; line-height: 1; border-radius: 10px; }
+.dil-step:first-child { border-radius: 10px 0 0 10px; }
+.dil-step:last-child { border-radius: 0 10px 10px 0; }
+.dil-in > .dil-n { flex: 0 0 64px; text-align: center; border-radius: 0 !important; border-left: none; border-right: none; -moz-appearance: textfield; }
+.dil-n::-webkit-outer-spin-button, .dil-n::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.dil-opts { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 0 14px 14px; }
+.dil-switch { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-weight: 700; font-size: 13px; }
+.dil-switch input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.dil-sw { position: relative; width: 40px; height: 24px; border-radius: 999px; background: #d4d2da; transition: background .15s; flex: none; }
+.dil-sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: left .15s; }
+.dil-switch input:checked + .dil-sw { background: var(--accent, #6d3fd6); }
+.dil-switch input:checked + .dil-sw::after { left: 19px; }
+.dil-switch input:focus-visible + .dil-sw { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* 結果（緑） */
+.dil-result { border-color: #bfe3d6; background: #f3fbf7; }
+.dil-result .dil-card-h { background: #dff3ea; border-color: #bfe3d6; color: #0b5a4b; }
+.dil-live-sum { padding: 4px 14px 14px; }
+.dil-r { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: 2px 12px; padding: 10px 0; border-bottom: 1px solid #d5ece2; }
+.dil-r > span { font-weight: 700; font-size: 13px; }
+.dil-r > b { font-size: 18px; text-align: right; white-space: nowrap; }
+.dil-r > small { grid-column: 1 / -1; color: #4f6f66; font-size: 12px; }
+.dil-wait { font-size: 13px; font-weight: 400; color: var(--sub, #6b7785); }
+.dil-warn { margin-top: 10px; padding: 8px 10px; border-radius: 10px; background: #fff1f2; border: 1.5px solid #f3b8c0; color: #a1182c; font-weight: 700; font-size: 13px; }
+.dil-ok { margin-top: 10px; color: #0b6b5b; font-weight: 700; font-size: 13px; }
+.dil-empty { margin: 12px 0; color: var(--sub, #6b7785); }
+
+/* チューブの並び */
+.dil-tubes-card { margin-bottom: 10px; }
+.dil-live-tubes { overflow-x: auto; padding: 14px 14px 10px; }
+.dil-tubes { display: flex; align-items: flex-start; gap: 2px; width: max-content; }
+.dil-tube { display: flex; flex-direction: column; align-items: center; gap: 1px; width: 92px; text-align: center; }
+.dil-tube svg { width: 40px; height: 92px; margin-bottom: 4px; }
+.dil-tube .cap { fill: #e9e3fb; stroke: #4a3d6b; stroke-width: 1.6; }
+.dil-tube .glass { fill: #fbfaff; stroke: #4a3d6b; stroke-width: 1.6; }
+.dil-tube .liq { fill: #7c4ddb; }
+.dil-tube b { font-size: 13px; white-space: nowrap; }
+.dil-tube span { font-size: 12px; color: var(--sub, #6b7785); white-space: nowrap; }
+.dil-tube small { font-size: 11px; color: var(--sub, #6b7785); line-height: 1.35; }
+.dil-tube em { color: #c0263c; font-style: normal; font-weight: 700; }
+.dil-tube.short .glass { stroke: #c0263c; }
+.dil-arrow { display: flex; flex-direction: column; align-items: center; width: 64px; padding-top: 22px; }
+.dil-arrow span { font-size: 12px; font-weight: 700; white-space: nowrap; }
+.dil-arrow svg { width: 56px; height: 22px; fill: none; stroke: #4a3d6b; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.dil-arrow small { font-size: 11px; color: var(--sub, #6b7785); }
+
+/* 段ごとの設定（ふだんはたたむ） */
+.dil-steps { border: 1.5px dashed var(--line); border-radius: 12px; padding: 0 12px; background: #fcfbff; }
+.dil-steps summary { cursor: pointer; padding: 9px 0; font-weight: 700; font-size: 13px; white-space: normal; }
+.dil-steps summary .muted { font-weight: 400; margin-left: 6px; }
+.dil-steps[open] { padding-bottom: 10px; }
+.dil-st td.dil-no { font-weight: 700; text-align: center; }
+/* 記録を書く画面の「この表を編集」の中でも同じ見た目に */
+.sheet .fig-ed .dil-ed { margin-top: 8px; }

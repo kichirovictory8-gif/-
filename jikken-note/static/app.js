@@ -53,6 +53,7 @@ function leaveOk() { if (!dirty) return true; if (confirm('保存していない
 // ============================================================
 const TOKEN_RE = /\[\[([^\]]*)\]\]/g;
 function parseToken(inner) {
+  inner = inner.replace(/^⁣\d+⁣/, '');   // numberTokens で付けた通し番号の目印は除く
   const i = inner.indexOf('=');
   if (i < 0) return { label: inner.trim(), value: '' };
   return { label: inner.slice(0, i).trim(), value: inner.slice(i + 1) };
@@ -120,13 +121,25 @@ function markup(s) {
     .replace(/\^\{(.+?)\}/g, '<sup>$1</sup>')
     .replace(/_\{(.+?)\}/g, '<sub>$1</sub>');
 }
+// 可変欄に、欄全体（文章なら全行）での通し番号を付けておく。
+//   文章・操作手順は1行ずつ書式にするので、付けておかないと行ごとに 0 から数え直してしまい、
+//   入力した文字が別の行の可変欄に入ってしまう（setToken は欄全体で数えるため）
+function numberTokens(str) {
+  let n = -1;
+  return String(str ?? '').replace(TOKEN_RE, (m, inner) => `[[\u2063${++n}\u2063${inner}]]`);
+}
 function inlineFmt(raw, ctx) {
   // ctx: {mode:'print'|'preview'|'fill', path, chem}
   const toks = [];
-  let s = String(raw ?? '').replace(TOKEN_RE, (m, inner) => { toks.push(parseToken(inner)); return '' + (toks.length - 1) + ''; });
+  let s = String(raw ?? '').replace(TOKEN_RE, (m, inner) => {
+    // 文章・操作手順では numberTokens で付けた通し番号を使う（無ければこの文字列の中での番号）
+    const no = inner.match(/^\u2063(\d+)\u2063/);
+    toks.push({ ...parseToken(no ? inner.slice(no[0].length) : inner), no: no ? +no[1] : toks.length });
+    return '' + (toks.length - 1) + '';
+  });
   s = markup(esc(s));
   s = s.split(/(<[^>]+>)/).map(part => part.startsWith('<') ? part : autoScript(part, ctx.chem)).join('');
-  return s.replace(/(\d+)/g, (m, i) => tokenHtml(toks[+i], +i, ctx));
+  return s.replace(/(\d+)/g, (m, i) => tokenHtml(toks[+i], toks[+i].no, ctx));
 }
 function tokenHtml(t, k, ctx) {
   if (ctx.mode === 'fill' && ctx.path != null) {
@@ -595,8 +608,8 @@ function blockInner(b, i, ctx, link = {}) {
   const bp = `blocks.${i}`;
   switch (b.type) {
     case 'heading': return renderHeading(b, bp, ctx);
-    case 'text': return renderText(b.text, { ...ctx, path: `${bp}.text` }, link.mid ? { head: link.head } : null);
-    case 'steps': return renderSteps(b.text, { ...ctx, path: `${bp}.text` }, link.out, link.lead);
+    case 'text': return renderText(numberTokens(b.text), { ...ctx, path: `${bp}.text` }, link.mid ? { head: link.head } : null);
+    case 'steps': return renderSteps(numberTokens(b.text), { ...ctx, path: `${bp}.text` }, link.out, link.lead);
     case 'materials': return renderMaterials(b, bp, ctx);
     case 'table': return renderTable(b, bp, ctx);
     case 'pcr': return renderPcr(b, bp, ctx);
@@ -614,6 +627,18 @@ function blockInner(b, i, ctx, link = {}) {
 //   doc.layout = [{ id: ブロックのid, part: 部品名, beside: 直前の右に並べる, w: 幅mm }]（動かしたときに作る）
 const BLOCK_PARTS = { gel: ['h', 'recipe', 'mix', 'img'], gibson: ['h', 'table', 'mix_s', 'mix_c', 'mm'], dilution: ['h', 'table'] };
 const PART_BESIDE = { gel: ['mix'], gibson: ['mix_c'] };   // 最初から横に並べておく部品
+// 泳動画像の2枚目以降の部品（img2, img3 …）。1枚ずつ動かせる。最初は前の画像の右に並べる
+const isGelImgPart = part => /^img\d*$/.test(part);
+const isExtraGelImgPart = part => /^img\d+$/.test(part);
+function partsOfBlock(b) {
+  if (b.type !== 'gel') return BLOCK_PARTS[b.type];
+  return [...BLOCK_PARTS.gel, ...(Array.isArray(b.more) ? b.more : []).map((_, k) => 'img' + (k + 2))];
+}
+// 部品名 → その泳動画像の設定（img＝1枚目＝ブロック自身、imgN＝b.more[N-2]）
+function gelImgOfPart(b, part) {
+  if (!b || b.type !== 'gel' || !isGelImgPart(part)) return null;
+  return part === 'img' ? b : (b.more || [])[+part.slice(3) - 2] || null;
+}
 const newBlockId = () => 'b' + Math.random().toString(36).slice(2, 10);
 function ensureBlockIds(doc) {
   const seen = new Set();
@@ -624,10 +649,10 @@ function layoutOf(doc) {
   const P = [];
   const hasAll = new Set(Array.isArray(doc.layout) ? doc.layout.filter(it => it.part === 'all').map(it => it.id) : []);
   // 以前に横並び・幅を決めたブロックは、まとめたまま（all）で扱う
-  const partsFor = b => !BLOCK_PARTS[b.type] || hasAll.has(b.id) || (!Array.isArray(doc.layout) && (b.beside || +b.w > 0)) ? ['all'] : BLOCK_PARTS[b.type];
+  const partsFor = b => !BLOCK_PARTS[b.type] || hasAll.has(b.id) || (!Array.isArray(doc.layout) && (b.beside || +b.w > 0)) ? ['all'] : partsOfBlock(b);
   (doc.blocks || []).forEach(b => {
     if (b.print === false) return;
-    partsFor(b).forEach((part, j) => P.push({ id: b.id, part, type: b.type, beside: j === 0 ? !!b.beside : (PART_BESIDE[b.type] || []).includes(part), w: j === 0 && +b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? +b.w : undefined }));
+    partsFor(b).forEach((part, j) => P.push({ id: b.id, part, type: b.type, beside: j === 0 ? !!b.beside : (PART_BESIDE[b.type] || []).includes(part) || isExtraGelImgPart(part), w: j === 0 && +b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? +b.w : undefined }));
   });
   if (!Array.isArray(doc.layout)) return P;
   const key = it => it.id + ':' + it.part;
@@ -638,7 +663,7 @@ function layoutOf(doc) {
     if (L.some(it => key(it) === key(p))) return;
     let at = 0;
     for (let j = k - 1; j >= 0; j--) { const ix = L.findIndex(it => key(it) === key(P[j])); if (ix >= 0) { at = ix + 1; break; } }
-    L.splice(at, 0, { ...p, beside: false });
+    L.splice(at, 0, { ...p, beside: isExtraGelImgPart(p.part) ? p.beside : false });   // 追加した泳動画像は前の画像の右へ
   });
   if (L[0]) L[0].beside = false;
   return L;
@@ -796,7 +821,9 @@ function newBlock(type) {
 }
 let lastField = null;
 document.addEventListener('focusin', e => { if (e.target.matches('.blk textarea, .blk input[type=text], .meta input[type=text], .meta textarea')) lastField = e.target; });
-const MARKS = { var: ['[[', ']]', 'ラベル'], b: ['**', '**', '文字'], hl: ['==', '==', '文字'], red: ['!!', '!!', '文字'], u: ['__', '__', '文字'], box: ['||', '||', '文字'], sup: ['^{', '}', '上'], sub: ['_{', '}', '下'] };
+// 可変欄は、文字を選ばずに押すと空の欄 [[]] を入れて、カーソルをその中に置く（そのまま続けて打てばラベルになる）
+//   vdef（既定値つき可変欄）は、選んだ文字を既定値にする：37 → [[=37]]（選ばずに押すと [[=]] で、= の後ろに打つ）
+const MARKS = { var: ['[[', ']]', ''], vdef: ['[[=', ']]', ''], b: ['**', '**', '文字'], hl: ['==', '==', '文字'], red: ['!!', '!!', '文字'], u: ['__', '__', '文字'], box: ['||', '||', '文字'], sup: ['^{', '}', '上'], sub: ['_{', '}', '下'] };
 // Word と同じように「もう一度押すと解除」になる
 function wrapSel(before, after, placeholder, el = lastField) {
   if (!el) { alert('先に、書式を付けたい欄をクリックしてください。'); return; }
@@ -819,9 +846,31 @@ function wrapSel(before, after, placeholder, el = lastField) {
   el.dispatchEvent(new Event('input', { bubbles: true }));
 }
 // キーボードショートカット（編集欄の中で有効）
-//   Ctrl+B 太字 / Ctrl+U 下線 / Ctrl+Alt+H 強調(黄) / Ctrl+Alt+R 注意(赤) / Ctrl+Alt+V 可変欄
+//   Ctrl+B 太字 / Ctrl+U 下線 / Ctrl+Alt+H 強調(黄) / Ctrl+Alt+R 注意(赤) / Ctrl+Alt+V 可変欄 / Ctrl+Alt+D 既定値つき可変欄
 //   Ctrl+Alt+K 枠囲み / Ctrl+Shift+= 上付き / Ctrl+Shift++ 下付き（日本語キーボード）
-const SHORTCUTS = { 'ctrl+KeyB': 'b', 'ctrl+KeyU': 'u', 'ctrl+alt+KeyH': 'hl', 'ctrl+alt+KeyR': 'red', 'ctrl+alt+KeyV': 'var', 'ctrl+alt+KeyK': 'box' };
+const SHORTCUTS = { 'ctrl+KeyB': 'b', 'ctrl+KeyU': 'u', 'ctrl+alt+KeyH': 'hl', 'ctrl+alt+KeyR': 'red', 'ctrl+alt+KeyV': 'var', 'ctrl+alt+KeyD': 'vdef', 'ctrl+alt+KeyK': 'box' };
+// 日本語入力のまま全角で「［［」と打っても可変欄にする
+//   「［［」→ [[]]（カーソルは中）、「［［温度］］」のように閉じまで打ったものは [[温度]] に直す
+//   全角も半角も1文字なので、置き換えてもカーソルの位置はずれない
+const VAR_FW_FIELDS = '.blk textarea, .blk input[type=text], .meta input[type=text], .meta textarea, textarea[data-f="body"]';
+function fwVarConvert(el) {
+  if (!el.matches || !el.matches(VAR_FW_FIELDS)) return false;
+  const v = el.value;
+  if (!v.includes('［［')) return false;
+  const pos = el.selectionStart ?? v.length;
+  let nv = v.replace(/［［([^［］[\]\n]*)］］/g, '[[$1]]');
+  let np = pos;
+  if (nv.slice(pos - 2, pos) === '［［') {
+    nv = nv.slice(0, pos - 2) + '[[' + (nv.slice(pos, pos + 2) === ']]' ? '' : ']]') + nv.slice(pos);
+  }
+  if (nv === v) return false;
+  el.value = nv;
+  el.selectionStart = el.selectionEnd = np;
+  return true;
+}
+// 入力の途中（日本語入力で変換中）は触らず、確定したときに直す
+document.addEventListener('input', e => { if (!e.isComposing) fwVarConvert(e.target); }, true);
+document.addEventListener('compositionend', e => { if (fwVarConvert(e.target)) e.target.dispatchEvent(new Event('input', { bubbles: true })); });
 const SHIFT_SHORTCUTS = { '=': 'sup', '+': 'sub' };
 document.addEventListener('keydown', e => {
   if (e.isComposing || !(e.ctrlKey || e.metaKey)) return;
@@ -834,8 +883,9 @@ document.addEventListener('keydown', e => {
   wrapSel(...MARKS[k], el);
 });
 function markupBar() {
-  return `<div class="mk"><span class="muted">選んだ文字に書式：</span>
-    <button type="button" data-mk="var" title="毎回変わる欄。[[ラベル]] または [[ラベル=既定値]]（Ctrl+Alt+V）">可変欄 [[ ]] <span class="kbd">Ctrl+Alt+V</span></button>
+  return `<div class="mk"><span class="muted">選んだ文字に書式（可変欄は選ばずに押すと、カーソルの所に空の欄。全角で「［［」と打っても可変欄）：</span>
+    <button type="button" data-mk="var" title="毎回変わる欄。文字を選ばずに押すと、カーソルの所に空の可変欄 [[]] を入れる。選んで押すとその文字がラベル（入力欄の薄い説明）になる。全角で「［［」と打っても可変欄になる（Ctrl+Alt+V）">可変欄 [[ ]] <span class="kbd">Ctrl+Alt+V</span></button>
+    <button type="button" data-mk="vdef" title="選んだ文字を、可変欄の既定値（最初から入っている値）にする。例：37 を選んで押す → [[=37]]。記録を書くときに書き換えられる。選ばずに押すと [[=]] を入れる（Ctrl+Alt+D）">可変欄（選んだ文字を既定値に） [[=37]] <span class="kbd">Ctrl+Alt+D</span></button>
     <button type="button" data-mk="b" title="Ctrl+B"><b>太字</b> <span class="kbd">Ctrl+B</span></button>
     <button type="button" data-mk="u" title="Ctrl+U"><u>下線</u> <span class="kbd">Ctrl+U</span></button>
     <button type="button" data-mk="hl" style="background:#fff200" title="Ctrl+Alt+H">強調(黄) <span class="kbd">Ctrl+Alt+H</span></button>
@@ -1724,11 +1774,12 @@ function renderGel(b, bp, ctx) {
   const recipes = gelRecipeHtml(b, bp, ctx) + gelMixHtml(b, ctx);
   const head = (b.label ? `<div class="blk-h" data-part="h">【${inlineFmt(b.label, { ...ctx, mode: 'print' })}】${b.note ? `<span class="extra">${inlineFmt(b.note, { ...ctx, mode: 'print' })}</span>` : ''}</div>` : '') + (recipes ? `<div class="gel-recipes part-row">${recipes}</div>` : '');
   const ed = ctx.mode === 'fill' ? `<details class="fig-ed no-print" open><summary>この図を編集（画像・レーン名など）</summary>${gelEdHtml(b, bp)}</details>` : '';
-  const figs = gelImages(b, bp).filter(x => x.g.src);
+  // 画像ごとに部品名（img, img2, img3 …）を付ける。印刷イメージでは1枚ずつ動かせる
+  const figs = gelImages(b, bp).map((x, j) => ({ ...x, part: j === 0 ? 'img' : 'img' + (j + 1) })).filter(x => x.g.src);
   if (!figs.length) return head + `<div class="gel-empty" data-part="img">（泳動画像なし）</div>` + ed;
-  if (figs.length === 1) return head + gelFigHtml(figs[0].g, ctx, ' data-part="img"') + ed;
-  // 2枚以上：入るだけ横に並べ、入らなければ次の行へ
-  return head + `<div class="gel-multi" data-part="img">${figs.map(x => gelFigHtml(x.g, ctx)).join('')}</div>` + ed;
+  if (figs.length === 1) return head + gelFigHtml(figs[0].g, ctx, ` data-part="${figs[0].part}"`) + ed;
+  // 2枚以上：入力画面などでは、入るだけ横に並べ、入らなければ次の行へ
+  return head + `<div class="gel-multi">${figs.map(x => gelFigHtml(x.g, ctx, ` data-part="${x.part}"`)).join('')}</div>` + ed;
 }
 // 泳動画像1枚分（レーン名・目盛り・上のラベル付き）
 function gelFigHtml(b, ctx, attr = '') {
@@ -2965,7 +3016,7 @@ function bindPreviewDrag(root, getDoc, getOpts, onChange) {
     if (nearRight(el, e.clientX) && it.type !== 'pagebreak') {
       // 大きさを変える：画像・泳動画像は表示の幅（%）、それ以外は部品の幅（mm）
       const r = el.getBoundingClientRect();
-      const target = it.type === 'gel' && it.part === 'img' ? el.querySelector('.gel') : it.type === 'image' ? el.querySelector('img.pic') : el;
+      const target = it.type === 'gel' && isGelImgPart(it.part) ? el.querySelector('.gel') : it.type === 'image' ? el.querySelector('img.pic') : el;
       if (!target) return;
       const scale = target.offsetWidth / target.getBoundingClientRect().width;   // 画面の px → 書面の px
       drag = { mode: 'resize', i, el, target, x0: e.clientX, w0: target.offsetWidth, scale, r };
@@ -3009,7 +3060,9 @@ function bindPreviewDrag(root, getDoc, getOpts, onChange) {
     if (d.mode === 'resize') {
       if (!d.mm) return;
       const L = items(), it = L[d.i], b = blockOf(it);
-      if ((it.type === 'gel' && it.part === 'img') || it.type === 'image') b.width = Math.round(d.mm / 1.64);
+      const gi = gelImgOfPart(b, it.part);
+      if (gi) gi.width = Math.round(d.mm / 1.64);
+      else if (it.type === 'image') b.width = Math.round(d.mm / 1.64);
       else it.w = d.mm;
       onChange('resize');
       return;
@@ -3020,7 +3073,8 @@ function bindPreviewDrag(root, getDoc, getOpts, onChange) {
     const el = blockEl(e.target);
     if (!el || !nearRight(el, e.clientX)) return;
     const L = items(), it = L[+el.dataset.li], b = blockOf(it);
-    if (it.type === 'gel' && it.part === 'img') b.width = 80; else if (it.type === 'image') b.width = 100; else delete it.w;
+    const gi = gelImgOfPart(b, it.part);
+    if (gi) gi.width = it.part === 'img' ? 80 : 48; else if (it.type === 'image') b.width = 100; else delete it.w;
     onChange('resize');
   });
   // 画面を開き直しても、前の画面の分が残らないように付け替える
@@ -3094,7 +3148,7 @@ function viewHelp() {
   $app.innerHTML = `<h2>書き方のヘルプ</h2>
   <div class="card"><h3 style="margin-top:0">文字の書式</h3><table class="help-table"><tr><th>書き方</th><th>印刷</th><th>意味</th></tr>
     ${[['[[サンプル数]]', '毎回変わる欄（可変欄）。入力画面で黄色の欄になる。空欄のまま印刷すると灰色の手書き欄'],
-       ['[[=5.6]]', '既定値つきの可変欄（ラベルなし）'], ['[[温度=37]]℃', '既定値つきの可変欄（ラベルあり）'],
+       ['[[]]', 'ラベルなしの空の可変欄。編集欄で文字を選ばずに「可変欄」ボタン（Ctrl+Alt+V）を押すと入る'], ['[[=5.6]]', '既定値つきの可変欄（ラベルなし）。文字を選んで「可変欄（選んだ文字を既定値に）」ボタン（Ctrl+Alt+D）を押すと入る'], ['［［温度］］', '日本語入力のまま全角で打ってもよい（[[温度]] に自動で直る。「［［」と打つと [[]] になり、カーソルが中に入る）'], ['[[温度=37]]℃', '既定値つきの可変欄（ラベルあり）'],
        ['**Buffer P1**', '太字'], ['==37℃==', '強調（黄色の蛍光ペン）'], ['!!無菌操作!!', '注意（赤字）'], ['__50mLファルコン__', '下線'], ['||PCR||', '枠囲み'],
        ['Orc2(1-236)', '自動：タンパク質名の直後の残基範囲は上付き'], ['His12, His6-Orc2', '自動：タグの個数は下付き'],
        ['MgCl2, (NH4)2SO4, H2O', '自動：化学式の数字は下付き（記録画面のチェックで切り替え）'],

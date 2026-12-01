@@ -70,6 +70,7 @@ def auth_token():
     return hmac.new(key, PASSWORD.encode("utf-8"), hashlib.sha256).hexdigest()
 BACKUP_DIR = os.path.join(BASE, "backup")
 AUTO_BACKUP_KEEP = 14
+UPDATE_BACKUP_KEEP = 5   # 更新前のバックアップ（before_update_日時.db）は新しい順にこれだけ残す
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -210,6 +211,24 @@ def backup(auto=False):
         for f in autos[:-AUTO_BACKUP_KEEP]:
             os.remove(os.path.join(BACKUP_DIR, f))
     return dest
+
+
+def prune_update_backups():
+    """更新前のバックアップ（起動時の自動更新・更新.bat が作る before_update_日時.db）を、
+    新しいものから UPDATE_BACKUP_KEEP 個だけ残して、古いものから消す。消したファイル名の一覧を返す。"""
+    if not os.path.isdir(BACKUP_DIR):
+        return []
+    # 名前の日時（before_update_YYYYMMDD_HHMMSS.db）で並べるので、古い順になる
+    olds = sorted(f for f in os.listdir(BACKUP_DIR)
+                  if f.startswith("before_update_") and f.endswith(".db"))[:-UPDATE_BACKUP_KEEP]
+    removed = []
+    for f in olds:
+        try:
+            os.remove(os.path.join(BACKUP_DIR, f))
+            removed.append(f)
+        except OSError:
+            pass   # 開かれているなどで消せないものは、次の起動のときにまた試す
+    return removed
 
 
 def windows_ocr(png_bytes):
@@ -676,6 +695,12 @@ def main():
             print("自動バックアップ:", b)
     except Exception as e:  # noqa
         print("自動バックアップに失敗:", e)
+    try:
+        gone = prune_update_backups()
+        if gone:
+            print(f"古い更新前のバックアップを {len(gone)} 個削除しました（新しい {UPDATE_BACKUP_KEEP} 個を残しています）")
+    except Exception as e:  # noqa
+        print("古いバックアップの整理に失敗:", e)
     bind = HOST
     if SHARE:
         setup_password()

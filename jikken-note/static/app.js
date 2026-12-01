@@ -3169,3 +3169,62 @@ function viewHelp() {
 }
 
 router();
+
+// ===== 画面の見た目の補助（左メニュー・言葉の途中で改行しない） =====
+// 左メニューで今いる画面を濃く表示し、せまい画面ではアイコンだけにする
+(function () {
+  function mark() {
+    var h = location.hash || '#/';
+    document.querySelectorAll('.topbar nav a').forEach(function (a) {
+      var t = a.getAttribute('href');
+      var on = t === '#/' ? (h === '#/' || h === '#' || h === '')
+        : h.indexOf(t) === 0 || (t === '#/protocols' && h.indexOf('#/protocol/') === 0) || (t === '#/records' && /^#\/(record|new|print)\//.test(h));
+      a.classList.toggle('on', !!on);
+    });
+  }
+  document.querySelectorAll('.topbar nav a').forEach(function (a) { a.title = a.textContent.trim(); });
+  // 画面の実際の広さ（文字の大きさ「小〜特大」も考える）がせまいときは、左メニューをアイコンだけにする
+  function fitSide() {
+    var z = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--z')) || 1;
+    document.documentElement.classList.toggle('side-mini', innerWidth / z < 1100);
+  }
+  window.addEventListener('resize', fitSide);
+  new MutationObserver(fitSide).observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  fitSide();
+  window.addEventListener('hashchange', mark);
+  mark();
+  // 横並びの行の中の短い文字（「実験日」「並び順」など）を、途中で折り返さないまとまりにする
+  function wrapLabels(root) {
+    root.querySelectorAll('.row, .blk-head').forEach(function (row) {
+      Array.prototype.slice.call(row.childNodes).forEach(function (n) {
+        if (n.nodeType !== 3) return;
+        var t = n.textContent.trim();
+        if (!t || t.length > 16) return;
+        var sp = document.createElement('span'); sp.className = 'nw'; sp.textContent = n.textContent;
+        row.replaceChild(sp, n);
+      });
+    });
+  }
+  // 一覧の日付（2026-12-01）や時刻（20:11）は、途中で折り返さない
+  var DT = /\d{4}-\d{2}-\d{2}|\d{1,2}:\d{2}/g;
+  function wrapDates(root) {
+    root.querySelectorAll('table.list td, .notecard, .muted').forEach(function (cell) {
+      if (cell.closest('.sheet, .page, #pv')) return;
+      Array.prototype.slice.call(cell.childNodes).forEach(function (n) {
+        if (n.nodeType !== 3 || !DT.test(n.textContent)) return;
+        DT.lastIndex = 0;
+        var frag = document.createDocumentFragment(), t = n.textContent, last = 0, m;
+        while ((m = DT.exec(t))) {
+          frag.appendChild(document.createTextNode(t.slice(last, m.index)));
+          var sp = document.createElement('span'); sp.className = 'nw'; sp.textContent = m[0]; frag.appendChild(sp);
+          last = m.index + m[0].length;
+        }
+        frag.appendChild(document.createTextNode(t.slice(last)));
+        cell.replaceChild(frag, n);
+      });
+    });
+  }
+  var app = document.getElementById('app');
+  new MutationObserver(function () { wrapLabels(app); wrapDates(app); }).observe(app, { childList: true, subtree: true });
+  wrapLabels(app); wrapDates(app);
+})();

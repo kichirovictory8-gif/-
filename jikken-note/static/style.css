@@ -402,3 +402,135 @@ select.small-sel { padding: 2px 4px; font-size: 13px; }
 .sheet .brace .bm { height: 0.72em; flex: none; }
 .sheet .brace .bl { flex: 1 1 0; min-height: 0; background: linear-gradient(#000, #000) no-repeat 50% 0 / 1.2px 100%; }
 .sheet .brw-lbl { align-self: center; padding-left: 0.35em; white-space: nowrap; }
+
+/* ===== 画面の見た目（紫・角丸・左メニュー）。印刷用紙（.sheet / .page）と印刷には効かせない ===== */
+:root {
+  --ui: "BIZ UDPGothic", "BIZ UDPゴシック", "Noto Sans JP", "Yu Gothic UI", "Meiryo", sans-serif;
+  --accent: #6d3fd6;          /* 文字リンク・強調の紫 */
+  --accent-fill: #cdb6fa;     /* 選ばれたボタンの塗り */
+  --accent-soft: #f1ebff;     /* 薄い紫 */
+  --ink: #1f1d24;
+  --sub: #6a6573;
+  --line: #d4d2da;
+  --bg: #efeff2;
+  --side-w: 236px;
+}
+body { background: var(--bg); color: var(--ink); font-size: 15px; }
+a { color: var(--accent); }
+h2 { font-weight: 700; letter-spacing: .02em; }
+.muted { color: var(--sub); }
+
+/* ---- 左のメニュー ---- */
+@media screen {
+  .topbar {
+    position: fixed; top: 0; left: 0; bottom: 0; width: var(--side-w);
+    flex-direction: column; align-items: stretch; gap: 6px;
+    padding: 14px 12px; background: var(--bg); color: var(--ink); z-index: 25;
+  }
+  .topbar a { color: var(--ink); }
+  .topbar .brand { display: flex; align-items: center; gap: 8px; font-size: 19px; font-weight: 700; padding: 4px 6px 14px; border-bottom: 1px solid var(--line); margin-bottom: 6px; }
+  .topbar .brand img { width: 34px !important; height: 34px !important; margin: 0 !important; background: var(--accent-fill); border-radius: 9px; padding: 4px; }
+  .topbar nav { flex-direction: column; gap: 4px; }
+  .topbar nav a { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 12px; font-size: 16px; font-weight: 700; color: #3b3842; }
+  .topbar nav a:hover { text-decoration: none; background: #e4e3e9; }
+  .topbar nav a.on { background: #dcdae2; color: var(--ink); }
+  .topbar nav a::before {
+    content: ""; flex: none; width: 32px; height: 32px; border-radius: 9px; border: 1.5px solid currentColor;
+    background: var(--tile-bg) center / 20px 20px no-repeat; box-sizing: border-box;
+    color: var(--tile-c); background-image: var(--ico);
+  }
+  .topbar nav a:nth-child(1) { --tile-c: #8a8794; --tile-bg: #fff; --ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%233b3842' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 11l9-7 9 7'/%3E%3Cpath d='M5 10v10h5v-6h4v6h5V10'/%3E%3C/svg%3E"); }
+  .topbar nav a:nth-child(2) { --tile-c: #3d8bfd; --tile-bg: #e8f1ff; --ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%232f6fd6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='5' y='3' width='14' height='18' rx='2'/%3E%3Cpath d='M9 8h6M9 12h6M9 16h4'/%3E%3C/svg%3E"); }
+  .topbar nav a:nth-child(3) { --tile-c: #8b5cf6; --tile-bg: #f1eaff; --ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%237040d8' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 3h6M10 3v6l-5 9a2 2 0 0 0 1.8 3h10.4a2 2 0 0 0 1.8-3l-5-9V3'/%3E%3Cpath d='M7.5 15h9'/%3E%3C/svg%3E"); }
+  .topbar nav a:nth-child(4) { --tile-c: #f08a3c; --tile-bg: #fff1e6; --ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23d9671c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 18h6M10 21h4'/%3E%3Cpath d='M12 3a6 6 0 0 0-4 10.5c.8.8 1 1.5 1 2.5h6c0-1 .2-1.7 1-2.5A6 6 0 0 0 12 3z'/%3E%3C/svg%3E"); }
+  .topbar nav a:nth-child(5) { --tile-c: #22a06b; --tile-bg: #e6f6ee; --ico: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23178a5a' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M9.5 9.2a2.6 2.6 0 1 1 3.6 2.4c-.7.3-1.1.9-1.1 1.7M12 17h.01'/%3E%3C/svg%3E"); }
+
+  .topbar .zoomctl { margin: auto 0 0; padding-top: 12px; border-top: 1px solid var(--line); flex-wrap: wrap; color: var(--sub); font-weight: 700; }
+  .topbar .zoomctl button { color: var(--ink); background: #fff; border: 1.5px solid var(--line); border-radius: 8px; padding: 2px 9px; }
+  .topbar .zoomctl button.on { background: var(--accent-fill); color: var(--ink); border-color: var(--ink); }
+
+  main, .banner { margin-left: var(--side-w); }
+  main { padding: 18px 22px; }
+  .banner { top: 0; }
+  .toolbar { top: 0; background: var(--bg); }
+  .mk-sticky { top: calc(var(--stick-top, 46px) - 46px); }
+  .preview-wrap { top: 110px; max-height: calc(100vh / var(--z) - 130px); }
+}
+/* 画面がせまいときは、左メニューをアイコンだけにする（名前はマウスを乗せると出る） */
+@media screen {
+  html.side-mini { --side-w: 68px; }
+  .side-mini .topbar { padding: 14px 8px; }
+  .side-mini .topbar .brand { font-size: 0; justify-content: center; padding: 4px 0 14px; }
+  .side-mini .topbar nav a { font-size: 0; gap: 0; justify-content: center; padding: 8px 0; }
+  .side-mini .topbar .zoomctl { font-size: 0; justify-content: center; }
+  .side-mini .topbar .zoomctl button { font-size: 12px; padding: 1px 0; width: 100%; }
+}
+
+/* ---- 見出し・カード ---- */
+.card { background: #fff; border: 1.5px solid var(--line); border-radius: 16px; padding: 18px 20px; }
+details.folder .ftitle { color: var(--ink); }
+details.folder > summary { padding: 2px 0; }
+.blk { background: #fff; border: 1.5px solid var(--line); border-radius: 14px; }
+.blk-head .type { color: var(--ink); }
+.blk-head .badge { color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 8px; }
+.notecard { border-radius: 12px; border-width: 1.5px; border-left-width: 5px; }
+.notes-panel { border-radius: 14px; }
+.layout-note, .color-help { background: var(--accent-soft); border-color: #dccdfb; border-radius: 10px; color: #4a3d6b; }
+.modal { border-radius: 18px; border: 1.5px solid var(--line); }
+
+/* ---- ボタン ---- */
+button, .btn { border: 1.5px solid var(--line); border-radius: 10px; color: var(--ink); font-weight: 700; padding: 7px 15px; background: #fff; }
+button:hover, .btn:hover { background: #f6f5f9; border-color: #b9b6c2; }
+button.primary, .btn.primary { background: var(--accent-fill); color: var(--ink); border-color: var(--ink); }
+button.primary:hover, .btn.primary:hover { background: #bfa2f7; }
+button.danger { color: #c0263c; border-color: #efc0c7; }
+button.small, .btn.small { padding: 3px 10px; font-size: 12px; border-radius: 8px; }
+.big { border-radius: 14px; }
+
+/* 切り替え（タブ）：選んだものだけ紫の塗り＋黒いふち */
+.tabs { gap: 6px; }
+.tabs button { border-radius: 12px; }
+.tabs button.on { background: var(--accent-fill); color: var(--ink); border-color: var(--ink); }
+.tagchip { background: var(--accent-soft); color: #4a2fa0; border-color: #d9c9fb; }
+.tagchip.on { background: var(--accent-fill); color: var(--ink); border-color: var(--ink); }
+
+/* ---- 入力欄 ---- */
+input[type=text], input[type=date], input[type=number], select, textarea, .tagbox {
+  border: 1.5px solid var(--line); border-radius: 10px; padding: 7px 10px; background: #fff;
+}
+input[type=text]:focus, input[type=date]:focus, input[type=number]:focus, select:focus, textarea:focus {
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px #e4d8ff;
+}
+select { background: var(--accent-soft); font-weight: 700; }
+select.small-sel { border-radius: 8px; padding: 2px 6px; }
+input.vin { border-radius: 4px; padding: 0 3px; }   /* 可変欄は今の黄色のまま */
+
+/* ---- 一覧の表 ---- */
+table.list { border-collapse: separate; border-spacing: 0; border: 1.5px solid var(--line); border-radius: 12px; overflow: hidden; }
+table.list th { background: #f5f4f8; color: var(--sub); font-weight: 700; font-size: 13px; }
+table.list th, table.list td { border-bottom: 1px solid #e8e6ee; padding: 9px 10px; }
+table.list tr:last-child td { border-bottom: none; }
+table.list tr:hover td { background: #faf8ff; }
+.card > table.list, details.folder table.list { border: none; border-radius: 0; }
+
+/* ---- 印刷イメージまわり ---- */
+.page-label { color: var(--sub); }
+#toast { background: #2a2433; border-radius: 12px; }
+.ac-pop { border-radius: 10px; border: 1.5px solid var(--line); }
+.ac-item.on, .ac-item:hover { background: var(--accent-soft); }
+
+/* ---- 言葉の途中で改行しない（印刷用紙は今のまま） ---- */
+@media screen {
+  /* 「どこでも折り返してよい」をやめる（表の列や横並びの欄が1文字幅までつぶれるのを防ぐ） */
+  body { overflow-wrap: break-word; line-break: strict; }
+  /* 短い言葉は1行にまとめる */
+  th, label, button, .btn, summary, select, .tagchip, .nw,
+  .blk-head .type, .blk-head label, .zoomctl, .help-table code { white-space: nowrap; }
+  /* 一覧の表：言葉の切れ目（スペース・「・」など）でだけ折り返す。日付と時刻は分かれても、数字の途中では切れない */
+  table.list td, table.list td.nowrap { word-break: keep-all; white-space: normal; overflow-wrap: break-word; }
+  /* 名前の列：つぶれすぎない幅を確保（長い名前は日本語のふつうの折り返し） */
+  table.list td:has(> a:not(.btn)) { word-break: normal; overflow-wrap: normal; min-width: 9em; }
+  /* 操作ボタンの列：入りきらないときはボタン単位で次の行へ（ボタンの途中では切れない） */
+  table.list td[style*="nowrap"] { white-space: normal !important; }
+  table.list td[style*="nowrap"] > * { margin: 1px 0; }
+}

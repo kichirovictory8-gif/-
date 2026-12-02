@@ -971,3 +971,18 @@ html[data-theme="night"] .mm-concrow { background: var(--surf2); }
 .sheet .mm-tmpl-p { margin: 0.5mm 0 1.5mm 1em; }
 html[data-theme="night"] :is(.mm-sec, .mm-sec.pre, .mm-tmpl) { background: var(--surf); border-color: var(--line); }
 html[data-theme="night"] .mm-autoN { background: var(--surf2); color: var(--ink); }
+
+/* ===== Master mix：Template の段階希釈（原液 → Template 液）===== */
+.sheet .mm-dil { break-inside: avoid; margin: 0.5mm 0 1.5mm 1em; }
+.sheet .mm-dil-h { margin-bottom: 0.5mm; }
+.sheet .mm-dil .red { font-weight: bold; }
+.mm-dil.ed { margin-top: 8px; font-family: var(--ui); font-size: 13px; }
+.mm-dil.ed .mm-dil-h { font-weight: 700; margin-bottom: 6px; line-height: 1.5; }
+.mm-dil.ed table.mm-dil-t { border-collapse: collapse; width: 100%; background: #fff; }
+.mm-dil.ed table.mm-dil-t td { border: 1px solid var(--line); padding: 4px 8px; text-align: center; white-space: nowrap; }
+.mm-dil.ed table.mm-dil-t td.num { text-align: right; }
+.mm-dil.ed table.mm-dil-t tr.hr td { background: #f5f4f8; font-weight: 700; color: var(--sub); }
+.mm-dil-live { overflow-x: auto; }
+.mm-dil-why { margin: 8px 0 0; font-size: 12px; color: var(--sub); }
+html[data-theme="night"] .mm-dil.ed table.mm-dil-t { background: var(--surf); }
+html[data-theme="night"] .mm-dil.ed table.mm-dil-t tr.hr td { background: var(--surf2); }

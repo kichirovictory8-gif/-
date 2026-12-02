@@ -992,3 +992,5 @@ html[data-theme="night"] .mm-dil.ed table.mm-dil-t tr.hr td { background: var(--
 .mm-dil-in input { width: 4.5em; height: 28px; padding: 2px 6px; text-align: right; border-radius: 8px; }
 .mm-dil-in input.fixed { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
 .mm-dil-in input::placeholder { color: #9a96a3; font-weight: 400; }
+.mm-concf.mm-rxn b { display: inline-flex; align-items: center; height: 36px; padding: 0 10px; border: 1.5px dashed var(--line); border-radius: 10px; background: #faf9fd; color: #4a3d6b; }
+html[data-theme="night"] .mm-concf.mm-rxn b { background: var(--surf2); color: var(--ink); }

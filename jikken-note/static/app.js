@@ -605,7 +605,7 @@ function mmNewBlock() {
   return { type: 'mastermix', preset: 'gradient', total: p.total, total_unit: 'uL', extra: '1', extra_unit: 'rxn',
     pre: { label: '〇pre-mix', n: '', auto_n: true, total: p.pre.total, extra: '1', extra_unit: 'rxn', rows: mmPreRows(p) },
     mixes: [{ label: '〇Master mix', n: '', rows: mmMixRows(p) }],
-    tmpl: { stock: '', stock_unit: 'ng/uL', final: '', final_unit: 'ng/uL', step_f: '10', take: '2', diluent: '1/10TE' } };
+    tmpl: { stock: '', stock_unit: 'ng/uL', final: '', final_unit: 'ng/uL', diluent: '1/10TE', nsteps: '', steps: [] } };
 }
 // 前の形（Master mix が1つ・行ごとの濃度）のブロックを、今の形に直す
 function mmNorm(b) {
@@ -615,7 +615,9 @@ function mmNorm(b) {
   }
   if (b.pre && b.pre.extra == null) { b.pre.extra = b.extra ?? '1'; b.pre.extra_unit = b.extra_unit || 'rxn'; }
   if (!b.tmpl) b.tmpl = { stock: '', stock_unit: 'ng/uL', final: '', final_unit: 'ng/uL' };
-  if (b.tmpl.step_f == null) Object.assign(b.tmpl, { step_f: '10', take: '2', diluent: '1/10TE' });
+  if (b.tmpl.diluent == null) b.tmpl.diluent = '1/10TE';
+  if (!Array.isArray(b.tmpl.steps)) b.tmpl.steps = [];
+  while (b.tmpl.steps.length < 20) b.tmpl.steps.push({ f: '', take: '' });
   for (const m of b.mixes) for (const r of m.rows || []) {
     if (r.conc) {   // 行ごとに書いていた濃度は、下の「Template の濃度」に移す
       if (b.tmpl.stock === '' && r.stock) Object.assign(b.tmpl, { stock: r.stock, stock_unit: r.stock_unit || 'ng/uL', final: r.final || '', final_unit: r.final_unit || r.stock_unit || 'ng/uL' });
@@ -686,13 +688,43 @@ function mmCompute(b) {
   }
   return { tu, total, mixes, pre, preN, fin };
 }
-// Template の段階希釈：原液（元の濃度）→ Template 液（＝希釈後 × 総容量 ÷ Template の量）まで、1段あたりの倍率ずつ薄める
-//   最後の1段で端数を合わせる（例：1,500倍・10倍ずつ → ×10 → ×10 → ×15）。各段は前の液から決まった量を取り、希釈液で合わせる
+// Template の段階希釈：原液（元の濃度）→ Template 液（＝希釈後 × 総容量 ÷ Template の量）まで、自動で薄め方を決める
+//   ・1段の倍率は 2・4・5・10・20 を優先し 20倍まで。段の数はできるだけ少なく、端数は最後の1段で合わせる
+//   ・量は最後の段から逆算：最後のチューブ ≧ Master mix で使う Template の合計 × 1.2、途中のチューブ ≧ 次の段で取る量 × 1.2
+//   ・取る量・希釈液はどちらも 0.5 uL 以上（0.5 uL 刻み）。作製量は 1本 1,000 uL まで
+//   ・表で直した段（倍率・取る量）はそのまま使い、残りの段を自動で合わせ直す（b.tmpl.steps[k] = { f, take }、空欄＝自動）
+const MM_DIL = { nice: [20, 10, 5, 4, 2], maxF: 20, minV: 0.5, margin: 1.2, maxMake: 1000 };
+const mmCeil05 = v => Math.ceil(v / MM_DIL.minV - 1e-9) * MM_DIL.minV;
+// 全体の倍率 F を、段ごとの倍率に分ける（fixed[k] があればその段は固定）。見つからなければ null
+function mmPlanFactors(F, fixed, nWant) {
+  const isNice = v => MM_DIL.nice.some(x => Math.abs(x - v) < 1e-6);
+  const lastFixed = fixed.reduce((m, v, k) => (v > 0 ? k : m), -1);
+  const nMin = Math.max(1, Math.ceil(Math.log(F) / Math.log(MM_DIL.maxF) - 1e-9), lastFixed + 1);
+  for (let n = nWant || nMin; n <= (nWant || nMin + 3); n++) {
+    let best = null;
+    const walk = (k, acc, seq) => {
+      if (k === n - 1) {
+        const last = fixed[k] > 0 ? fixed[k] : F / acc;
+        if (fixed[k] > 0 && Math.abs(acc * last / F - 1) > 0.005) return;   // 全部固定で、積が合わない
+        if (!(last > 1 + 1e-9) || last > MM_DIL.maxF + 1e-9) return;
+        const all = [...seq, last];
+        const score = (isNice(last) ? 0 : 5) + (last < 2 ? 3 : 0) + all.reduce((t, v) => t + Math.abs(Math.log10(v) - 1), 0);
+        if (!best || score < best.score - 1e-9) best = { f: all, score };
+        return;
+      }
+      const opts = fixed[k] > 0 ? [fixed[k]] : MM_DIL.nice;
+      for (const v of opts) if (acc * v < F * 1.0001) walk(k + 1, acc * v, [...seq, v]);
+    };
+    walk(0, 1, []);
+    if (best) return best.f;
+  }
+  return null;
+}
 function mmTmplDil(b, c) {
-  const t = b.tmpl || {}, out = { steps: [], F: NaN, work: NaN, need: NaN, why: '' };
+  const t = b.tmpl || {}, out = { steps: [], F: NaN, work: NaN, need: NaN, why: '', warn: [] };
   const stock = num(t.stock), fin = num(t.final), total = c.total;
-  // Template の量（自分で入れた最初のパターン）と、全パターンで使う Template の合計
-  let vol = NaN, unitOk = true;
+  // Template の量（自分で入れた最初のパターン）と、全パターンで使う Template の合計（uL）
+  let vol = NaN;
   b.mixes.forEach((m, i) => m.rows.forEach((r, j) => {
     if (r.kind !== 'tmpl') return;
     const o = c.mixes[i].rows[j];
@@ -702,40 +734,69 @@ function mmTmplDil(b, c) {
   const k = mmConcFactor(t.final_unit || t.stock_unit, t.stock_unit);
   if (isNaN(stock) || isNaN(fin)) { out.why = '元の濃度と希釈後の濃度を入れると、段階希釈の過程が出ます。'; return out; }
   if (isNaN(vol)) { out.why = 'Master mix の Template の行に量を入れると、段階希釈の過程が出ます（量が空欄のときは原液をそのまま使う計算になります）。'; return out; }
-  if (isNaN(k)) { unitOk = false; out.why = '元の濃度と希釈後の濃度の単位が換算できない組合せです（重さ／体積どうし、モル濃度どうしにしてください）。'; return out; }
-  out.work = fin * k * total / vol;              // Template 液の濃度（元の濃度の単位）
+  if (isNaN(k)) { out.why = '元の濃度と希釈後の濃度の単位が換算できない組合せです（重さ／体積どうし、モル濃度どうしにしてください）。'; return out; }
+  out.work = fin * k * total / vol;
   out.F = stock / out.work;
   if (!(out.F > 1 + 1e-9)) { out.why = out.F > 0.999 ? '原液をそのまま使えます（薄める必要はありません）。' : '原液の濃度が足りません（Template の量をふやすか、希釈後の濃度を下げてください）。'; return out; }
-  const f = num(t.step_f) > 1 ? num(t.step_f) : 10, take = num(t.take) > 0 ? num(t.take) : 2;
-  let rest = out.F, conc = stock, acc = 1;
-  while (rest > 1 + 1e-9 && out.steps.length < 20) {
-    const ff = rest > f + 1e-9 && rest / f >= 2 - 1e-9 ? f : rest;   // 1段の倍率ずつ。最後の端数が2倍未満になるときは、前の段とまとめて1段にする
-    rest /= ff; conc /= ff; acc *= ff;
-    out.steps.push({ f: ff, acc, conc, take, dil: take * (ff - 1), make: take * ff });
+  const man = Array.isArray(t.steps) ? t.steps : [];
+  const nWant = num(t.nsteps) > 0 ? Math.round(num(t.nsteps)) : 0;
+  const fixedF = man.map(s => (num(s && s.f) > 1 ? num(s.f) : 0));
+  let fs = mmPlanFactors(out.F, fixedF, nWant);
+  if (!fs) {
+    out.why = nWant ? `${nWant}段では、1段20倍までで ${fmtNum(+out.F.toPrecision(4))} 倍にできません。段の数を空欄（自動）にするか、ふやしてください。` : '直した倍率では全体の倍率に合わせられません。直した段を空欄に戻すか、「すべて自動に戻す」を押してください。';
+    return out;
   }
-  const last = out.steps[out.steps.length - 1];
-  out.short = last && !isNaN(out.need) && last.make + 1e-9 < out.need;
+  // 量を最後の段から逆算（直した取る量はそのまま）
+  const n = fs.length, takes = new Array(n);
+  out.target = isNaN(out.need) ? NaN : out.need * MM_DIL.margin;
+  for (let i = n - 1; i >= 0; i--) {
+    const fixedTake = num(man[i] && man[i].take);
+    const want = i === n - 1 ? (isNaN(out.target) ? 0 : out.target) : takes[i + 1] * MM_DIL.margin;
+    const auto = mmCeil05(Math.max(MM_DIL.minV, want / fs[i], MM_DIL.minV / (fs[i] - 1)));
+    takes[i] = fixedTake > 0 ? fixedTake : auto;
+  }
+  let conc = stock, acc = 1;
+  fs.forEach((f, i) => {
+    conc /= f; acc *= f;
+    const take = takes[i], make = take * f;
+    out.steps.push({ f, acc, conc, take, dil: take * (f - 1), make, fixedF: fixedF[i] > 0, fixedTake: num(man[i] && man[i].take) > 0 });
+  });
+  // 確かめ：量が足りるか・少なすぎないか・チューブに入るか
+  out.steps.forEach((st, i) => {
+    const next = out.steps[i + 1], m = mmMark(i);
+    if (st.take + 1e-9 < MM_DIL.minV) out.warn.push(`${m} の取る量が ${MM_DIL.minV} uL より少なくなっています。`);
+    if (st.dil > 0 && st.dil + 1e-9 < MM_DIL.minV) out.warn.push(`${m} の希釈液の量が ${MM_DIL.minV} uL より少なくなっています。`);
+    if (st.make > MM_DIL.maxMake + 1e-9) out.warn.push(`${m} の作製量が ${MM_DIL.maxMake} uL を超えています（1.5 mL チューブに入りません）。`);
+    if (next && st.make + 1e-9 < next.take * MM_DIL.margin) out.warn.push(`${m} の作製量（${fmtNum(+st.make.toPrecision(4))} uL）が、次の段で取る量の1.2倍より少なくなっています。`);
+  });
+  const last = out.steps[n - 1];
+  if (!isNaN(out.target) && last.make + 1e-9 < out.target) out.warn.push(`最後のチューブ（${fmtNum(+last.make.toPrecision(4))} uL）が、Master mix で使う Template の合計の1.2倍（${fmtNum(+out.target.toPrecision(4))} uL）より少なくなっています。`);
   return out;
 }
 const mmConcFmt = (v, unit) => {
   // 重さ／体積の濃度は、読みやすい単位（ug・ng・pg・fg）にそろえる。それ以外は元の単位のまま
   const k = MM_CONC_FAM[0][unit];
-  return k != null ? fmtAmt(v * k, '/uL').replace(/ /, ' ') : `${fmtNum(+v.toPrecision(3))} ${unit}`;
+  return k != null ? fmtAmt(v * k, '/uL') : `${fmtNum(+v.toPrecision(3))} ${unit}`;
 };
 const mmMark = k => k < 0 ? '原液' : ('①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳'[k] || String(k + 1));
-// 段階希釈の表（印刷・編集画面で共通）
-function mmTmplDilTable(b, d, forEdit) {
+const mmV = v => esc(fmtNum(+(+v).toPrecision(4)));
+// 段階希釈の表（印刷）／編集画面では各段の倍率・取る量を直せる
+function mmTmplDilTable(b, d, forEdit, bp) {
   if (!d.steps.length) return forEdit ? `<p class="mm-dil-why">${esc(d.why)}</p>` : '';
   const t = b.tmpl, su = t.stock_unit || 'ng/uL', dl = esc(t.diluent || '1/10TE');
-  let rows = `<tr><td>${mmMark(-1)}</td><td>—</td><td class="num">${esc(mmConcFmt(num(t.stock), su))}</td><td></td><td></td><td></td></tr>`;
+  const cellF = (st, k) => forEdit ? `<span class="mm-dil-in">1 : <input type="text" data-bind="${bp}.tmpl.steps.${k}.f" data-rerender="1" value="${esc((t.steps && t.steps[k] && t.steps[k].f) || '')}" placeholder="${mmV(st.f)}"${st.fixedF ? ' class="fixed"' : ''}></span>` : `×${mmV(st.f)}`;
+  const cellT = (st, k) => forEdit ? `<span class="mm-dil-in"><input type="text" data-bind="${bp}.tmpl.steps.${k}.take" data-rerender="1" value="${esc((t.steps && t.steps[k] && t.steps[k].take) || '')}" placeholder="${mmV(st.take)}"${st.fixedTake ? ' class="fixed"' : ''}> uL</span>` : `${mmV(st.take)} uL`;
+  let rows = `<tr><td>${mmMark(-1)}</td><td>—</td>${forEdit ? '<td></td>' : ''}<td class="num">${esc(mmConcFmt(num(t.stock), su))}</td><td></td><td></td><td></td></tr>`;
   d.steps.forEach((st, k) => {
-    rows += `<tr><td>${mmMark(k)}</td><td>1/${esc(fmtNum(+st.acc.toPrecision(4)))}</td><td class="num">${esc(mmConcFmt(st.conc, su))}</td>
-      <td class="num">${mmMark(k - 1)} ${esc(fmtNum(st.take))} uL</td><td class="num">${esc(fmtNum(+st.dil.toPrecision(4)))} uL</td><td class="num">${esc(fmtNum(+st.make.toPrecision(4)))} uL</td></tr>`;
+    rows += `<tr><td>${mmMark(k)}</td><td>1/${mmV(st.acc)}</td>${forEdit ? `<td>${cellF(st, k)}</td>` : ''}<td class="num">${esc(mmConcFmt(st.conc, su))}</td>
+      <td class="num">${forEdit ? `${mmMark(k - 1)} ${cellT(st, k)}` : `${mmMark(k - 1)} ${cellT(st, k)}`}</td><td class="num">${mmV(st.dil)} uL</td><td class="num">${mmV(st.make)} uL</td></tr>`;
   });
-  const head = `Template の希釈（原液 ${esc(mmConcFmt(num(t.stock), su))} → Template 液 ${esc(mmConcFmt(d.work, su))}、全体で ${esc(fmtNum(+d.F.toPrecision(4)))} 倍。1段 ${esc(fmtNum(num(t.step_f) > 1 ? num(t.step_f) : 10))} 倍ずつ、最後の段で端数を合わせる）`;
-  const warn = d.short ? `<div class="${forEdit ? 'mm-warn' : 'red'}">最後のチューブ（${esc(fmtNum(+d.steps[d.steps.length - 1].make.toPrecision(4)))} uL）が、Master mix で使う Template の合計（${esc(fmtNum(+d.need.toPrecision(4)))} uL）より少なくなっています。取る量をふやしてください。</div>` : '';
+  const need = isNaN(d.need) ? '' : `。Master mix で使う Template は ${mmV(d.need)} uL（余裕を見て ${mmV(d.target)} uL 以上作る）`;
+  const head = `Template の希釈（原液 ${esc(mmConcFmt(num(t.stock), su))} → Template 液 ${esc(mmConcFmt(d.work, su))}、全体で ${mmV(d.F)} 倍${forEdit ? need : ''}）`;
+  const warn = d.warn.length ? `<div class="${forEdit ? 'mm-warn' : 'red'}">${d.warn.map(esc).join('<br>')}</div>` : '';
   return `<div class="mm-dil${forEdit ? ' ed' : ''}"><div class="mm-dil-h">${head}</div>
-    <table class="grid dil-t mm-dil-t"><tr class="hr"><td>No.</td><td>希釈</td><td>濃度</td><td>前の液</td><td>${dl}</td><td>作製量</td></tr>${rows}</table>${warn}</div>`;
+    <table class="grid dil-t mm-dil-t"><tr class="hr"><td>No.</td><td>希釈</td>${forEdit ? '<td>1段の倍率</td>' : ''}<td>濃度</td><td>前の液</td><td>${dl}</td><td>作製量</td></tr>${rows}</table>${warn}
+    ${forEdit && isNaN(d.need) ? '<p class="mm-dil-why">Master mix の反応数を入れると、使う量に合わせて量を決めます（今は最小の量で計算しています）。</p>' : ''}</div>`;
 }
 const mmExtraText = (extra, unit) => { const e = num(extra); return isNaN(e) || e === 0 ? '' : (unit === 'pct' ? `余剰${fmtNum(e)}%` : `余剰${fmtNum(e)}反応分`); };
 function mmTmplText(b, c) {
@@ -856,11 +917,12 @@ function mmEdHtml(b, bp) {
           </div>
           <div class="mm-sech" style="margin-top:10px"><b>段階希釈（原液 → Template 液）</b><span class="mm-sub">Template の量と希釈後の濃度から自動で計算します</span></div>
           <div class="mm-secf">
-            ${fld('1段あたりの倍率', `<span class="dil-u">1 :</span>` + box(bp + '.tmpl.step_f', b.tmpl.step_f, '10'), '最後の段で端数を合わせます（端数が2倍未満なら前の段とまとめる）')}
-            ${fld('前の液から取る量', box(bp + '.tmpl.take', b.tmpl.take, '2') + '<span class="dil-u">uL</span>', '希釈液の量と作製量は自動')}
+            ${fld('段の数', box(bp + '.tmpl.nsteps', b.tmpl.nsteps, '空欄＝自動', 'data-rerender="1"'), '空欄にすると、できるだけ少ない段で自動')}
             ${fld('希釈液', box(bp + '.tmpl.diluent', b.tmpl.diluent, '1/10TE'))}
+            <div class="dil-f"><span class="dil-l">&nbsp;</span><button type="button" class="small" data-act="mmdilauto" data-path="${bp}" title="表で直した倍率・取る量と段の数を消して、すべて自動で決め直す">すべて自動に戻す</button></div>
           </div>
-          <div class="mm-dil-live">${mmTmplDilTable(b, mmTmplDil(b, c), true)}</div>
+          <p class="mm-dil-why" style="margin-top:0">表の「1段の倍率」「前の液」の欄は、空欄なら自動（薄い数字）。数字を入れた段はそのまま使い、残りの段を自動で合わせ直します。</p>
+          <div class="mm-dil-live">${mmTmplDilTable(b, mmTmplDil(b, c), true, bp)}</div>
         </div>
       </div>
     </div>
@@ -899,7 +961,7 @@ function refreshMM(root, doc, t) {
     set('p-sub', mmSubText(c.preN, c.pre.mult, mmExtraText(b.pre.extra, b.pre.extra_unit), b.pre.auto_n));
     if (b.pre.auto_n) set('p-n', isNaN(c.preN) ? 'Master mix の反応数を入れると自動' : `${fmtNum(c.preN)}（自動）`);
   }
-  const dl = w.querySelector('.mm-dil-live'); if (dl) dl.innerHTML = mmTmplDilTable(b, mmTmplDil(b, c), true);
+  const dl = w.querySelector('.mm-dil-live'); if (dl && !dl.contains(t)) dl.innerHTML = mmTmplDilTable(b, mmTmplDil(b, c), true, bp);   // 表の中を入力中は描き直さない（欄を離れたときに描き直す）
   const fe = w.querySelector('[data-mmc-ph="tmpl-fin"]'); if (fe) { const tt = mmTmplText(b, c); fe.placeholder = tt.fin && isNaN(num(b.tmpl.final)) ? tt.fin : '例 0.5'; }
 }
 // ---------- 段階希釈：編集欄（印刷の様式とは別。見やすさ優先） ----------
@@ -1860,6 +1922,7 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
       if (mb.mixes.length === 1 && /^〇?Master mix$/.test(mb.mixes[0].label || '')) mb.mixes[0].label = '〇Master mix ①';
       mb.mixes.splice(a === 'mmmixdup' ? +t.dataset.j + 1 : mb.mixes.length, 0, cp);
     }
+    else if (a === 'mmdilauto') { const mb = mmNorm(getPath(doc, t.dataset.path)); mb.tmpl.nsteps = ''; mb.tmpl.steps = []; mmNorm(mb); }
     else if (a === 'mmmixdel') {
       const mb = mmNorm(getPath(doc, t.dataset.path)), m = mb.mixes[+t.dataset.j];
       if (mb.mixes.length < 2 || !confirm(`「${m.label || 'Master mix'}」のパターンを削除しますか？`)) return;

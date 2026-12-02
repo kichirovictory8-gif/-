@@ -986,3 +986,9 @@ html[data-theme="night"] .mm-autoN { background: var(--surf2); color: var(--ink)
 .mm-dil-why { margin: 8px 0 0; font-size: 12px; color: var(--sub); }
 html[data-theme="night"] .mm-dil.ed table.mm-dil-t { background: var(--surf); }
 html[data-theme="night"] .mm-dil.ed table.mm-dil-t tr.hr td { background: var(--surf2); }
+
+/* ===== Template の段階希釈：表で倍率・取る量を直せる ===== */
+.mm-dil-in { display: inline-flex; align-items: center; gap: 3px; white-space: nowrap; }
+.mm-dil-in input { width: 4.5em; height: 28px; padding: 2px 6px; text-align: right; border-radius: 8px; }
+.mm-dil-in input.fixed { border-color: var(--accent); background: var(--accent-soft); font-weight: 700; }
+.mm-dil-in input::placeholder { color: #9a96a3; font-weight: 400; }

@@ -677,13 +677,13 @@ function mmCompute(b) {
     preN = b.pre.auto_n ? mixes.reduce((t, m) => t + m.mult, 0) : num(b.pre.n);
     pre = mmCalcList(b.pre.rows, preTotal, tu, mmMult(preN, b.pre.extra, b.pre.extra_unit), NaN, null);
   }
-  // 反応液中の Template の濃度（希釈後の単位）＝ Template 液の濃度（希釈後。空欄なら原液）× Template の量 ÷ 総容量。最初のパターンを使う
+  // 1反応に入る Template の量（濃度 × uL。希釈後の単位で数える）＝ Template 液の濃度（希釈後。空欄なら原液）× Template の量（uL）。最初のパターンを使う
   let fin = NaN;
   const t = b.tmpl, fu = t.final_unit || t.stock_unit;
   const work = !isNaN(num(t.final)) ? num(t.final) : num(t.stock) * mmConcFactor(t.stock_unit, fu);
   for (let i = 0; i < b.mixes.length && isNaN(fin); i++) {
     const j = b.mixes[i].rows.findIndex(r => r.kind === 'tmpl');
-    if (j >= 0 && !isNaN(mixes[i].rows[j].per1) && total > 0 && !isNaN(work)) fin = work * (mixes[i].rows[j].per1 * VOL_UNITS[b.mixes[i].rows[j].unit || 'uL'] / VOL_UNITS[tu]) / total;
+    if (j >= 0 && !isNaN(mixes[i].rows[j].per1) && total > 0 && !isNaN(work)) fin = work * (mixes[i].rows[j].per1 * VOL_UNITS[b.mixes[i].rows[j].unit || 'uL'] / VOL_UNITS.uL);
   }
   return { tu, total, mixes, pre, preN, fin };
 }
@@ -795,10 +795,23 @@ function mmTmplDilTable(b, d, forEdit, bp) {
     ${forEdit && isNaN(d.need) ? '<p class="mm-dil-why">Master mix の反応数を入れると、使う量に合わせて量を決めます（今は最小の量で計算しています）。</p>' : ''}</div>`;
 }
 const mmExtraText = (extra, unit) => { const e = num(extra); return isNaN(e) || e === 0 ? '' : (unit === 'pct' ? `余剰${fmtNum(e)}%` : `余剰${fmtNum(e)}反応分`); };
+// 濃度 × uL の値を、量として読みやすく（ng/uL → ug・ng・pg・fg、nM → pmol・fmol など、U/uL → U）。量にできない単位は空
+function mmAmtFmt(v, unit) {
+  const mass = MM_CONC_FAM[0][unit];
+  if (mass != null && /\/uL$|\/mL$/.test(unit)) return fmtAmt(v * mass);
+  const mol = MM_CONC_FAM[1][unit];
+  if (mol != null) {   // nM × uL ＝ fmol
+    const fmol = v * mol;
+    for (const [u, k] of [['nmol', 1e6], ['pmol', 1e3], ['fmol', 1], ['amol', 1e-3]]) if (Math.abs(fmol) / k >= 1 - 1e-9) return `${+(fmol / k).toPrecision(3)} ${u}`;
+    return `${+(fmol / 1e-3).toPrecision(3)} amol`;
+  }
+  if (unit === 'U/uL') return `${+v.toPrecision(3)} U`;
+  return '';
+}
 function mmTmplText(b, c) {
   const t = b.tmpl || {};
   return { stock: isNaN(num(t.stock)) ? '' : fmtNum(num(t.stock)), su: t.stock_unit || 'ng/uL', fin: isNaN(num(t.final)) ? '' : fmtNum(num(t.final)), fu: t.final_unit || t.stock_unit || 'ng/uL',
-    rxn: isNaN(c.fin) ? '' : mmConcFmt(c.fin, t.final_unit || t.stock_unit || 'ng/uL') };
+    rxn: isNaN(c.fin) ? '' : mmAmtFmt(c.fin, t.final_unit || t.stock_unit || 'ng/uL') };
 }
 // 印刷：「試薬と量」と同じ一覧の形式
 function mmListHtml(label, nHtml, exText, b, comp, rowsIn, ctx) {
@@ -823,16 +836,16 @@ function renderMasterMix(b, bp, ctx) {
   let h = '';
   if (b.pre) {
     const nHtml = b.pre.auto_n ? (isNaN(c.preN) ? '<span class="vf blank" style="min-width:3em">&nbsp;</span>' : `<span class="vf calc">${fmtNum(c.preN)}</span>`) : mmNInput(`${bp}.pre.n`, b.pre.n, ctx);
-    h += mmListHtml(b.pre.label || '〇pre-mix', nHtml, mmExtraText(b.pre.extra, b.pre.extra_unit), b, c.pre, b.pre.rows, ctx);
+    h += '<div class="keep">' + mmListHtml(b.pre.label || '〇pre-mix', nHtml, mmExtraText(b.pre.extra, b.pre.extra_unit), b, c.pre, b.pre.rows, ctx) + '</div>';
   }
-  b.mixes.forEach((m, i) => { h += mmListHtml(m.label || '〇Master mix', mmNInput(`${bp}.mixes.${i}.n`, m.n, ctx), mmExtraText(b.extra, b.extra_unit), b, c.mixes[i], m.rows, ctx); });
+  b.mixes.forEach((m, i) => { h += '<div class="keep">' + mmListHtml(m.label || '〇Master mix', mmNInput(`${bp}.mixes.${i}.n`, m.n, ctx), mmExtraText(b.extra, b.extra_unit), b, c.mixes[i], m.rows, ctx) + '</div>'; });
   const t = mmTmplText(b, c);
   if (b.mixes.some(m => m.rows.some(r => r.kind === 'tmpl')) && (t.stock || t.fin || ctx.mode !== 'print')) {
     const blank = '<span class="vf blank" style="min-width:2.5em">&nbsp;</span>';
-    h += `<div class="mm-tmpl-p">※Template：原液 ${t.stock ? esc(t.stock) : blank}${esc(t.su)} → 希釈後（Template 液）${t.fin ? esc(t.fin) : blank}${esc(t.fu)}${t.rxn ? `（反応液中 ${esc(t.rxn)}）` : ''}</div>`;
-    h += mmTmplDilTable(b, mmTmplDil(b, c), false);
+    h += `<div class="keep"><div class="mm-tmpl-p">※Template：原液 ${t.stock ? esc(t.stock) : blank}${esc(t.su)} → 希釈後（Template 液）${t.fin ? esc(t.fin) : blank}${esc(t.fu)}${t.rxn ? `（反応液中 ${esc(t.rxn)}）` : ''}</div>`;
+    h += mmTmplDilTable(b, mmTmplDil(b, c), false) + '</div>';
   }
-  return `<div class="mm-print">${h}</div>`;
+  return h;   // pre-mix・Master mix の各パターン・Template の行と表を、それぞれ「まとまり」にする（ページ分けではこの間で切れる）
 }
 // ---- 編集欄 ----
 function mmEdHtml(b, bp) {
@@ -909,8 +922,8 @@ function mmEdHtml(b, bp) {
             <span class="mm-concf"><span class="mm-cl">元の濃度</span><span class="dil-in">${box(bp + '.tmpl.stock', b.tmpl.stock, '例 10')}${sel(bp + '.tmpl.stock_unit', b.tmpl.stock_unit || 'ng/uL', MM_CONC_UNITS)}</span></span>
             <span class="mm-to" aria-hidden="true">→</span>
             <span class="mm-concf"><span class="mm-cl">希釈後（Template 液）</span><span class="dil-in">${box(bp + '.tmpl.final', b.tmpl.final, '例 100')}${sel(bp + '.tmpl.final_unit', b.tmpl.final_unit || b.tmpl.stock_unit || 'ng/uL', MM_CONC_UNITS)}</span></span>
-            <span class="mm-concf mm-rxn"><span class="mm-cl">反応液中（自動）</span><b data-mmc="tmpl-rxn">${t.rxn ? esc(t.rxn) : '—'}</b></span>
-            <span class="mm-conch">希釈後＝段階希釈で作る Template 液の濃度（下の表の最後の濃度）。反応液中の濃度は「希釈後 × Template の量 ÷ 1反応の総容量」で自動で計算します。</span>
+            <span class="mm-concf mm-rxn"><span class="mm-cl">反応液中の量（自動）</span><b data-mmc="tmpl-rxn">${t.rxn ? esc(t.rxn) : '—'}</b></span>
+            <span class="mm-conch">希釈後＝段階希釈で作る Template 液の濃度（下の表の最後の濃度）。反応液中の量（1反応に入る Template の量）は「希釈後 × Template の量」で自動で計算します。</span>
           </div>
           <div class="mm-sech" style="margin-top:10px"><b>段階希釈（原液 → Template 液）</b><span class="mm-sub">原液から希釈後（Template 液）の濃度まで、使う量に合わせて自動で計算します</span></div>
           <div class="mm-secf">
@@ -3200,19 +3213,23 @@ async function measureAt(units, s) {
   return units.map((u, i) => tops[i + 1] - tops[i]);
 }
 // 決められた高さ cap（px）でページに詰める（hs: それぞれの高さ）
+//   見出し（glue）は、次のまとまりと必ず同じページに置く（見出しだけのページを作らない）
+//   1ページより大きいまとまりは、そのページの残りに収まるよう、組み立てるときに縮める
 function packPages(units, hs, cap) {
   const pages = [[]];
-  let h = 0;
-  for (let i = 0; i < units.length; i++) {
+  let h = 0, i = 0;
+  while (i < units.length) {
     const u = units[i];
-    const cur = pages[pages.length - 1];
-    if (u.gap && !cur.length) continue;              // ページの先頭の空行は捨てる
-    // 見出しは、次のまとまりと一緒に入るかで判断する
-    let need = Math.min(hs[i], cap), j = i;
-    while (units[j] && units[j].glue && j + 1 < units.length) { j++; need += Math.min(hs[j], cap); }
-    if (h > 0 && h + need > cap) { pages.push([]); h = 0; if (u.gap) continue; }
-    pages[pages.length - 1].push(i);
-    h += Math.min(hs[i], cap);
+    if (u.gap && !pages[pages.length - 1].length) { i++; continue; }   // ページの先頭の空行は捨てる
+    let j = i;
+    while (units[j].glue && j + 1 < units.length) j++;                  // 見出し ＋ 次のまとまり を1組に
+    let need = 0;
+    for (let k = i; k <= j; k++) need += Math.min(hs[k], cap);
+    need = Math.min(need, cap);                                          // 1ページより大きい組は、新しいページで縮めて入れる
+    if (h > 0 && h + need > cap) { pages.push([]); h = 0; if (u.gap) { i = j + 1; continue; } }
+    for (let k = i; k <= j; k++) pages[pages.length - 1].push(k);
+    h += need;
+    i = j + 1;
   }
   if (!pages[pages.length - 1].length && pages.length > 1) pages.pop();
   return pages;
@@ -3246,9 +3263,12 @@ async function paginateHtml(doc, opts) {
     for (const pg of best.pages) out.push({ s: best.s, items: pg.map(i => ({ u: seg[i], h: best.hs[i] })) });
   }
   return out.map((p, i) => {
+    // 1ページより大きいもの（大きな画像・長い表など）は、そのページのほかのまとまりを除いた残りに収まるように縮める
+    const small = p.items.reduce((t, it) => t + (it.h > cap ? 0 : it.h), 0);
+    const big = p.items.reduce((t, it) => t + (it.h > cap ? it.h : 0), 0);
+    const room = Math.max(cap * 0.3, cap - small);
     const inner = p.items.map(({ u, h }) => {
-      // 1ページより大きいもの（大きな画像など）は、1ページに収まるように縮める
-      const z = h > cap ? Math.max(0.3, Math.floor(p.s * cap / h * 100) / 100) : p.s;
+      const z = h > cap ? Math.max(0.3, Math.floor(p.s * room / big * 100) / 100) : p.s;
       return `<div class="mu" ${z < 1 ? `style="zoom:${z}"` : ''}>${u.html}</div>`;
     }).join('');
     return `<div class="page-label no-print">${i + 1} / ${out.length} ページ${p.s < 1 ? `（${Math.round(p.s * 100)}% に縮小）` : ''}</div>

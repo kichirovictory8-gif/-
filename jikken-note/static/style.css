@@ -954,3 +954,20 @@ html[data-theme="night"] .quiz-c.ng { background: #3a1f25; color: #ffb3bd; }
   .mm-foot .mm-act { display: none; }
 }
 html[data-theme="night"] .mm-concrow { background: var(--surf2); }
+
+/* ===== Master mix：作る順（pre-mix → パターン）・Template の濃度は一番下 ===== */
+.mm-sec { border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px 12px; margin-bottom: 12px; background: #fff; }
+.mm-sec + .mm-sec { margin-top: 0; padding-top: 10px; border-top: 1.5px solid var(--line); }
+.mm-sec.pre { background: #fcfbff; }
+.mm-step { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border-radius: 50%; background: var(--accent-fill); border: 1.5px solid var(--ink); font-size: 12px; font-weight: 700; flex: none; }
+.mm-sech { align-items: center; }
+.mm-secf { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 10px 12px; margin: 8px 0 4px; }
+.mm-secf .dil-in > input[type=text] { height: 36px; }
+.mm-autoN { display: inline-flex; align-items: center; height: 36px; padding: 0 10px; border: 1.5px dashed var(--line); border-radius: 10px; font-weight: 700; color: #4a3d6b; background: #faf9fd; flex: 1; }
+.mm-chk { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--sub); white-space: normal; }
+.mm-addmix { width: 100%; margin: 0 0 12px; padding: 10px; border: 1.5px dashed var(--accent); border-radius: 12px; background: transparent; color: var(--accent); font-weight: 700; }
+.mm-addmix:hover { background: var(--accent-soft); }
+.mm-tmpl { border: 1.5px solid var(--line); border-radius: 12px; padding: 10px 12px; background: #fff; }
+.sheet .mm-tmpl-p { margin: 0.5mm 0 1.5mm 1em; }
+html[data-theme="night"] :is(.mm-sec, .mm-sec.pre, .mm-tmpl) { background: var(--surf); border-color: var(--line); }
+html[data-theme="night"] .mm-autoN { background: var(--surf2); color: var(--ink); }

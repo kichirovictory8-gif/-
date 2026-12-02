@@ -77,6 +77,7 @@ function countBlanks(doc) {
   const blocks = doc.blocks.filter(b => b.print !== false);
   walk(blocks); walk(doc.title);
   for (const b of blocks) if ((b.type === 'materials' && (b.n === '' || b.n == null)) || (b.type === 'dilution' && (b.conc === '' || b.conc == null)) || (b.type === 'mastermix' && (b.n === '' || b.n == null))) c++;
+  for (const b of blocks) if (b.type === 'mastermix' && b.pre && (b.pre.n === '' || b.pre.n == null)) c++;
   for (const b of blocks) if (b.type === 'gibson') {
     for (const f of b.frags || []) for (const k of ['bp', 'conc']) if (f[k] === '' || f[k] == null) c++;
     if (b.mm && b.mm_show !== false && (b.mm.n === '' || b.mm.n == null)) c++;
@@ -569,132 +570,225 @@ function renderDilution(b, bp, ctx) {
   return `<div class="dil">${head}${table}</div>` + (ctx.mode === 'fill' ? `<details class="fig-ed no-print"><summary>この表を編集（倍率・段数・作製量など）</summary>${dilEdHtml(b, bp)}</details>` : '');
 }
 // ---------- Master mix（ピペッティング表） ----------
-//   1反応あたりの量 × （反応数 ＋ 余剰）。「全体から他を引いた量」の行は、1反応の総容量からほかの行を引く
-//   濃度を書く行（Template など）は、ストック濃度と最終濃度のどちらかから、もう一方と量を計算できる
+//   PCRの種類（温度Gradient PCR／QuickChange／Touch down）を選ぶと、pre-mix と Master mix の1反応あたりの量が自動で入る
+//   pre-mix：まとめて作る（stMilliQ・Buffer・dNTP・ポリメラーゼ）。Master mix：pre-mix ＋ Primer ＋ Template
+//   それぞれ 1反応あたりの量 × （反応数 ＋ 余剰）。「全体−他」の行（stMilliQ）は常に一番上で、総容量からほかの行を引く
+//   濃度を書く行（Template など）は、元の濃度と希釈後（反応液中）の濃度のどちらかから、もう一方と量を計算できる
 const MM_UNITS = ['uL', 'mL'];
-const MM_CONC_UNITS = ['×', 'M', 'mM', 'uM', 'nM', 'mg/mL', 'ug/uL', 'ng/uL', 'pg/uL', 'U/uL', '%'];
-function mmCompute(b) {
-  const n = num(b.n), extra = num(b.extra);
-  const tu = VOL_UNITS[b.total_unit] ? b.total_unit : 'uL';
-  const total = num(b.total);
-  const toT = (v, u) => v * (VOL_UNITS[u] || VOL_UNITS.uL) / VOL_UNITS[tu];        // その行の単位 → 総容量の単位
+const MM_CONC_UNITS = ['ng/uL', 'pg/uL', 'ug/uL', 'fg/uL', 'mg/mL', 'ug/mL', 'ng/mL', 'M', 'mM', 'uM', 'nM', 'pM', '×', 'U/uL', '%'];
+const MM_CONC_FAM = [
+  { 'mg/mL': 1e3, 'ug/uL': 1e3, 'ug/mL': 1, 'ng/uL': 1, 'ng/mL': 1e-3, 'pg/uL': 1e-3, 'fg/uL': 1e-6 },   // 重さ／体積（ng/uL を 1）
+  { M: 1e9, mM: 1e6, uM: 1e3, nM: 1, pM: 1e-3 },                                                         // モル濃度（nM を 1）
+];
+// 濃度の単位を換えるときの倍率（from の値 × 倍率 ＝ to の値）。換えられない組合せは NaN
+function mmConcFactor(from, to) {
+  if (from === to) return 1;
+  for (const f of MM_CONC_FAM) if (f[from] != null && f[to] != null) return f[from] / f[to];
+  return NaN;
+}
+const MM_PRESETS = {
+  gradient: { name: '温度Gradient PCR', pre: { total: '8.9', rows: [['5×PS Buffer', '2'], ['dNTP', '0.8'], ['Prime STAR', '0.1']] }, total: '10', primer: '0.05' },
+  quickchange: { name: 'QuickChange', pre: { total: '8.5', rows: [['5×PS Buffer', '2'], ['dNTP', '0.8'], ['Prime STAR', '0.1']] }, total: '10', primer: '0.25' },
+  touchdown: { name: 'Touch down', pre: { total: '48.5', rows: [['5×PS Buffer', '10'], ['dNTPs', '4'], ['Prime STAR', '0.5']] }, total: '50', primer: '0.25' },
+};
+// PCRの種類の決まった量（pre-mix と Master mix）
+function mmPresetData(key) {
+  const p = MM_PRESETS[key];
+  if (!p) return null;
+  return {
+    pre: { total: p.pre.total, rows: [{ name: 'stMilliQ', kind: 'rest', per1: '', unit: 'uL' }, ...p.pre.rows.map(([name, v]) => ({ name, kind: 'calc', per1: v, unit: 'uL' }))] },
+    total: p.total,
+    rows: [{ name: 'pre-mix', kind: 'pre', per1: '', unit: 'uL' }, { name: 'Primer(fwd)', kind: 'calc', per1: p.primer, unit: 'uL' }, { name: 'Primer(rev)', kind: 'calc', per1: p.primer, unit: 'uL' },
+      { name: 'Template', kind: 'calc', per1: '1', unit: 'uL', conc: true, stock: '', stock_unit: 'ng/uL', final: '', final_unit: 'ng/uL' }],
+  };
+}
+function mmNewBlock() {
+  const d = mmPresetData('gradient');
+  return { type: 'mastermix', label: '〇Master mix', preset: 'gradient', n: '', extra: '1', extra_unit: 'rxn', total_unit: 'uL', total: d.total, rows: d.rows,
+    pre: { label: '〇pre-mix', n: '', total: d.pre.total, rows: d.pre.rows } };
+}
+// 「全体−他」の行（stMilliQ など）を常に一番上にする
+function mmRestTop(arr) {
+  if (!Array.isArray(arr)) return;
+  const rest = arr.filter(r => r.kind === 'rest'), other = arr.filter(r => r.kind !== 'rest');
+  arr.splice(0, arr.length, ...rest, ...other);
+}
+// PCRの種類を選んだとき：pre-mix と Master mix の量を、その種類の値に置き換える（反応数・見出しはそのまま）
+function mmApplyPreset(b, key) {
+  const d = mmPresetData(key);
+  if (!d) return;
+  b.total = d.total; b.total_unit = 'uL'; b.rows = d.rows;
+  b.pre = { label: (b.pre && b.pre.label) || '〇pre-mix', n: b.pre ? b.pre.n : '', total: d.pre.total, rows: d.pre.rows };
+}
+const mmMult = (n, b) => { const e = num(b.extra); return isNaN(n) ? NaN : (b.extra_unit === 'pct' ? n * (1 + (isNaN(e) ? 0 : e) / 100) : n + (isNaN(e) ? 0 : e)); };
+// 1つの一覧（pre-mix または Master mix）の各行の量。preTotal ＝ pre-mix の1反応あたりの量（「pre-mix」の行に入る）
+function mmCalcList(rowsIn, total, tu, mult, preTotal) {
+  const toT = (v, u) => v * (VOL_UNITS[u] || VOL_UNITS.uL) / VOL_UNITS[tu];
   const fromT = (v, u) => v * VOL_UNITS[tu] / (VOL_UNITS[u] || VOL_UNITS.uL);
-  const mult = isNaN(n) ? NaN : (b.extra_unit === 'pct' ? n * (1 + (isNaN(extra) ? 0 : extra) / 100) : n + (isNaN(extra) ? 0 : extra));
-  const rows = (b.rows || []).map(r => {
-    const o = { kind: r.kind === 'rest' ? 'rest' : 'calc', per1: NaN, final: NaN, auto: false };
+  const rows = (rowsIn || []).map(r => {
+    const o = { kind: r.kind === 'rest' ? 'rest' : r.kind === 'pre' ? 'pre' : 'calc', per1: NaN, final: NaN, auto: false };
+    if (o.kind === 'pre') o.per1 = isNaN(preTotal) ? NaN : fromT(preTotal, r.unit);
     if (o.kind === 'calc') {
       o.per1 = num(r.per1);
-      // 量が空で、ストック濃度と最終濃度があれば量を計算（最終 × 総容量 ÷ ストック）
-      if (isNaN(o.per1) && r.conc && !isNaN(num(r.stock)) && num(r.stock) > 0 && !isNaN(num(r.final)) && !isNaN(total)) { o.per1 = fromT(num(r.final) * total / num(r.stock), r.unit); o.auto = true; }
+      // 量が空で、元の濃度と希釈後の濃度があれば量を計算（希釈後 × 総容量 ÷ 元の濃度。単位は換算する）
+      const k = mmConcFactor(r.final_unit || r.stock_unit, r.stock_unit);
+      if (isNaN(o.per1) && r.conc && num(r.stock) > 0 && !isNaN(num(r.final)) && !isNaN(total) && !isNaN(k)) { o.per1 = fromT(num(r.final) * k * total / num(r.stock), r.unit); o.auto = true; }
     }
     return o;
   });
-  const others = rows.reduce((t, o, j) => o.kind === 'calc' && !isNaN(o.per1) ? t + toT(o.per1, b.rows[j].unit) : t, 0);
+  const others = rows.reduce((t, o, j) => o.kind !== 'rest' && !isNaN(o.per1) ? t + toT(o.per1, rowsIn[j].unit) : t, 0);
   rows.forEach((o, j) => {
-    const r = b.rows[j];
+    const r = rowsIn[j];
     if (o.kind === 'rest') o.per1 = isNaN(total) ? NaN : Math.round(fromT(total - others, r.unit) * 1e6) / 1e6;
-    if (r.conc && !isNaN(num(r.stock)) && !isNaN(o.per1) && total > 0) o.final = num(r.stock) * toT(o.per1, r.unit) / total;   // 最終濃度（自動）
+    const k = mmConcFactor(r.stock_unit, r.final_unit || r.stock_unit);
+    if (r.conc && !isNaN(num(r.stock)) && !isNaN(o.per1) && total > 0 && !isNaN(k)) o.final = num(r.stock) * toT(o.per1, r.unit) / total * k;   // 希釈後の濃度（自動）
     o.tot = o.per1 * mult;
     o.neg = o.kind === 'rest' && o.per1 < 0;
   });
-  const sum1 = rows.reduce((t, o, j) => isNaN(o.per1) ? t : t + toT(o.per1, b.rows[j].unit), 0);
-  return { n, mult, total, tu, rows, sum1, sumN: sum1 * mult, extra };
+  const sum1 = rows.reduce((t, o, j) => isNaN(o.per1) ? t : t + toT(o.per1, rowsIn[j].unit), 0);
+  return { rows, sum1, sumN: sum1 * mult, total, mult };
+}
+function mmCompute(b) {
+  const tu = VOL_UNITS[b.total_unit] ? b.total_unit : 'uL';
+  const n = num(b.n), mult = mmMult(n, b);
+  const pre = b.pre ? mmCalcList(b.pre.rows, num(b.pre.total), tu, mmMult(num(b.pre.n), b), NaN) : null;
+  const mm = mmCalcList(b.rows, num(b.total), tu, mult, b.pre ? num(b.pre.total) : NaN);
+  return { n, mult, total: num(b.total), tu, rows: mm.rows, sum1: mm.sum1, sumN: mm.sumN, pre, preN: b.pre ? num(b.pre.n) : NaN };
 }
 const mmExtraText = b => { const e = num(b.extra); return isNaN(e) || e === 0 ? '' : (b.extra_unit === 'pct' ? `余剰${fmtNum(e)}%` : `余剰${fmtNum(e)}反応分`); };
+// 濃度の書き方（元の濃度 → 希釈後）
+function mmConcText(r, o) {
+  const su = r.stock_unit || '', fu = r.final_unit || su;
+  const fin = !isNaN(num(r.final)) ? num(r.final) : o.final;
+  return { stock: isNaN(num(r.stock)) ? '' : fmtNum(num(r.stock)), su, fin: isNaN(fin) ? '' : fmtNum(fin), fu };
+}
+// 印刷：「試薬と量」と同じ一覧の形式（見出し（×□サンプル分）・試薬：合計量（1量）・右に濃度）
+function mmListHtml(label, nPath, nVal, b, comp, rowsIn, ctx) {
+  const sub = { ...ctx, mode: ctx.mode === 'fill' ? 'print' : ctx.mode };
+  const empty = nVal === '' || nVal == null;
+  const nHtml = ctx.mode === 'fill'
+    ? `<input class="vin${empty ? ' empty' : ''}" data-num="1" data-path="${nPath}" data-key="${nPath}" value="${esc(nVal ?? '')}" placeholder="数" style="width:3.5em">`
+    : (!empty ? `<span class="vf">${esc(nVal)}</span>` : '<span class="vf blank" style="min-width:3em">&nbsp;</span>');
+  const ex = mmExtraText(b);
+  const amt = (v, u) => isNaN(v) ? `<span class="vf blank" style="min-width:3em">&nbsp;</span>${esc(u)}` : `<span class="vf calc">${fmtNum(v)}</span>${esc(u)}`;
+  let rows = '';
+  (rowsIn || []).forEach((r, j) => {
+    const o = comp.rows[j], u = r.unit || 'uL';
+    let note = '';
+    if (r.conc) {
+      const t = mmConcText(r, o);
+      note = `${t.stock ? esc(t.stock) : '<span class="vf blank" style="min-width:2em">&nbsp;</span>'}${esc(t.su)} → ${t.fin ? esc(t.fin) : '<span class="vf blank" style="min-width:2em">&nbsp;</span>'}${esc(t.fu)}`;
+    }
+    rows += `<tr><td class="nm" style="padding-left:1em">・${inlineFmt(r.name || '', sub)}</td><td>：</td><td class="amt">${amt(o.tot, u)}</td><td>${isNaN(o.per1) ? '' : `（${esc(fmtNum(o.per1))}${esc(u)}）`}</td><td class="note">${note}</td></tr>`;
+  });
+  rows += `<tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${amt(comp.sumN, b.total_unit || 'uL')}</td><td>（${esc(fmtNum(comp.sum1))}${esc(b.total_unit || 'uL')}）</td><td></td></tr>`;
+  return `<div class="mat"><div class="mat-h"><span>${inlineFmt(label, sub)}（×${nHtml}サンプル分${ex ? '＋' + esc(ex) : ''}）</span></div>
+    <table class="mat-t"><tr class="mh"><td></td><td></td><td></td><td>（×１量）</td><td></td></tr>${rows}</table></div>`;
+}
 function renderMasterMix(b, bp, ctx) {
   const c = mmCompute(b);
-  const sub = { ...ctx, mode: ctx.mode === 'fill' ? 'print' : ctx.mode };
-  const cell = (v, u, w = '3em') => isNaN(v) ? `<span class="vf blank" style="min-width:${w}">&nbsp;</span>${esc(u)}` : `<span class="vf calc">${fmtNum(v)}</span>${esc(u)}`;
-  const nHtml = ctx.mode === 'fill'
-    ? `<input class="vin${b.n === '' || b.n == null ? ' empty' : ''}" data-num="1" data-path="${bp}.n" data-key="${bp}.n" value="${esc(b.n ?? '')}" placeholder="数" style="width:3.5em">`
-    : (b.n !== '' && b.n != null ? `<span class="vf">${esc(b.n)}</span>` : '<span class="vf blank" style="min-width:3em">&nbsp;</span>');
-  const ex = mmExtraText(b);
-  const head = `<div class="mm-h">${inlineFmt(b.label || 'Master mix', sub)}（×${nHtml}反応${ex ? '＋' + esc(ex) : ''}、1反応 ${esc(fmtNum(c.total))} ${esc(c.tu)}）</div>`;
-  const anyConc = (b.rows || []).some(r => r.conc);
-  let rows = '';
-  (b.rows || []).forEach((r, j) => {
-    const o = c.rows[j];
-    const conc = anyConc ? `<td class="lft">${r.conc ? `${isNaN(num(r.stock)) ? '<span class="vf blank" style="min-width:2em">&nbsp;</span>' : esc(fmtNum(num(r.stock)))}${esc(r.stock_unit || '')} → ${isNaN(o.final) ? (isNaN(num(r.final)) ? '' : esc(fmtNum(num(r.final))) + esc(r.stock_unit || '')) : esc(fmtNum(o.final)) + esc(r.stock_unit || '')}` : ''}</td>` : '';
-    rows += `<tr><td class="lft">${inlineFmt(r.name || '', sub)}</td><td class="num">${cell(o.per1, r.unit || 'uL', '2em')}</td><td class="num">${cell(o.tot, r.unit || 'uL')}</td>${conc}</tr>`;
-  });
-  rows += `<tr class="tot"><td class="lft">Total</td><td class="num">${esc(fmtNum(c.sum1))} ${esc(c.tu)}</td><td class="num">${isNaN(c.sumN) ? cell(NaN, c.tu) : esc(fmtNum(c.sumN)) + ' ' + esc(c.tu)}</td>${anyConc ? '<td></td>' : ''}</tr>`;
-  return `<div class="mm">${head}<table class="grid mm-t"><tr class="hr"><td>試薬</td><td>1反応</td><td>×${isNaN(c.mult) ? '□' : esc(fmtNum(c.mult))}</td>${anyConc ? '<td>ストック → 最終</td>' : ''}</tr>${rows}</table></div>`;
+  let h = '';
+  if (b.pre) h += mmListHtml(b.pre.label || '〇pre-mix', `${bp}.pre.n`, b.pre.n, b, c.pre, b.pre.rows, ctx);
+  h += mmListHtml(b.label || '〇Master mix', `${bp}.n`, b.n, b, c, b.rows, ctx);
+  return `<div class="mm-print">${h}</div>`;
 }
+// ---- 編集欄 ----
 function mmEdHtml(b, bp) {
   const c = mmCompute(b);
   const box = (bind, val, ph, extra = '') => `<input type="text" data-bind="${bind}" value="${esc(val ?? '')}" placeholder="${esc(ph)}" ${extra}>`;
-  const sel = (bind, val, opts, cls = 'dil-u') => `<select data-bind="${bind}" class="${cls}">${opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${val === v ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`;
-  const fld = (label, body, hint = '') => `<div class="dil-f"><span class="dil-l">${label}</span><span class="dil-in">${body}</span>${hint ? `<span class="dil-hint">${hint}</span>` : ''}</div>`;
-  const rp = j => `${bp}.rows.${j}`;
-  const rowsHtml = (b.rows || []).map((r, j) => {
-    const o = c.rows[j];
-    const vol = r.kind === 'rest'
-      ? `<span class="mm-rest" data-mmc="rest-${j}">${isNaN(o.per1) ? '—' : esc(fmtNum(o.per1))}</span><span class="dil-u">${esc(r.unit || 'uL')}</span>`
-      : box(rp(j) + '.per1', r.per1, o.auto ? fmtNum(o.per1) : (r.conc ? '濃度から自動' : '量')) + sel(rp(j) + '.unit', r.unit || 'uL', MM_UNITS);
-    const conc = r.conc
-      ? `<span class="dil-in mm-conc">${box(rp(j) + '.stock', r.stock, 'ストック')}${sel(rp(j) + '.stock_unit', r.stock_unit || 'uM', MM_CONC_UNITS)}</span><span class="mm-to">→</span>
-         <span class="dil-in mm-conc">${box(rp(j) + '.final', r.final, isNaN(o.final) ? '最終濃度' : fmtNum(o.final), `data-mmc-ph="fin-${j}"`)}<span class="dil-u">${esc(r.stock_unit || 'uM')}</span></span>
-         <button type="button" class="mm-mini" data-act="mmconc" data-path="${bp}.rows" data-j="${j}" title="濃度の欄を消す" aria-label="濃度の欄を消す">×</button>`
-      : `<button type="button" class="mm-addconc" data-act="mmconc" data-path="${bp}.rows" data-j="${j}" title="ストック濃度と最終濃度を書く（量を濃度から計算することもできます）">＋濃度</button>`;
-    return `<div class="mm-row${o.neg ? ' neg' : ''}">
-      <div class="mm-c mm-name"><span class="mm-cap">試薬</span>${box(rp(j) + '.name', r.name, '試薬名')}</div>
-      <div class="mm-c mm-vol"><span class="mm-cap">1反応あたりの容量</span><span class="dil-in">${sel(rp(j) + '.kind', r.kind === 'rest' ? 'rest' : 'calc', [['calc', '量'], ['rest', '全体−他']], 'mm-kind')}${vol}</span></div>
-      <div class="mm-c mm-cc"><span class="mm-cap">ストック濃度 → 最終濃度</span><span class="mm-ccin">${conc}</span></div>
-      <div class="mm-c mm-tot"><span class="mm-cap">合計</span><b data-mmc="tot-${j}">${isNaN(o.tot) ? '—' : esc(fmtNum(o.tot)) + ' ' + esc(r.unit || 'uL')}</b></div>
-      <div class="mm-c mm-act"><button type="button" class="mm-ic" data-act="mmdown" data-path="${bp}.rows" data-j="${j}" title="1つ下へ" aria-label="1つ下へ" ${j === b.rows.length - 1 ? 'disabled' : ''}>↓</button><button type="button" class="mm-ic" data-act="mmdup" data-path="${bp}.rows" data-j="${j}" title="複製" aria-label="複製">⧉</button><button type="button" class="mm-ic del" data-act="mmdel" data-path="${bp}.rows" data-j="${j}" title="削除" aria-label="削除">🗑</button></div>
+  const sel = (bind, val, opts, cls = 'dil-u', extra = '') => `<select data-bind="${bind}" class="${cls}" ${extra}>${opts.map(o => { const [v, l] = Array.isArray(o) ? o : [o, o]; return `<option value="${esc(v)}" ${val === v ? 'selected' : ''}>${esc(l)}</option>`; }).join('')}</select>`;
+  const fld = (label, body, hint = '', cls = '') => `<div class="dil-f ${cls}"><span class="dil-l">${label}</span><span class="dil-in">${body}</span>${hint ? `<span class="dil-hint">${hint}</span>` : ''}</div>`;
+  const preset = MM_PRESETS[b.preset] ? b.preset : '';
+  const list = (key, title, rowsIn, comp, rowsPath, isPre) => {
+    const kinds = isPre || !b.pre ? [['calc', '量'], ['rest', '全体−他']] : [['calc', '量'], ['rest', '全体−他'], ['pre', 'pre-mix']];
+    const rowsHtml = (rowsIn || []).map((r, j) => {
+      const o = comp.rows[j], rp = `${rowsPath}.${j}`, u = r.unit || 'uL';
+      const auto = r.kind === 'rest' || r.kind === 'pre';
+      const vol = auto
+        ? `<span class="mm-rest" data-mmc="${key}-rest-${j}">${isNaN(o.per1) ? '—' : esc(fmtNum(o.per1))}</span><span class="dil-u">${esc(u)}</span>`
+        : box(rp + '.per1', r.per1, o.auto ? fmtNum(o.per1) : (r.conc ? '濃度から自動' : '量')) + sel(rp + '.unit', u, MM_UNITS);
+      const t = mmConcText(r, o);
+      const conc = r.conc ? `<div class="mm-concrow">
+          <span class="mm-concf"><span class="mm-cl">元の濃度</span><span class="dil-in">${box(rp + '.stock', r.stock, '例 10')}${sel(rp + '.stock_unit', r.stock_unit || 'ng/uL', MM_CONC_UNITS)}</span></span>
+          <span class="mm-to" aria-hidden="true">→</span>
+          <span class="mm-concf"><span class="mm-cl">希釈後（反応液中）</span><span class="dil-in">${box(rp + '.final', r.final, isNaN(o.final) ? '例 0.5' : fmtNum(o.final), `data-mmc-ph="${key}-fin-${j}"`)}${sel(rp + '.final_unit', r.final_unit || r.stock_unit || 'ng/uL', MM_CONC_UNITS)}</span></span>
+          <button type="button" class="mm-mini" data-act="mmconc" data-path="${rowsPath}" data-j="${j}" title="濃度の欄を消す" aria-label="濃度の欄を消す">×</button>
+          <span class="mm-conch">量を空欄にすると、希釈後の濃度から量を計算します。量を入れたときは、希釈後の濃度が自動で出ます。</span></div>` : '';
+      return `<div class="mm-row${o.neg ? ' neg' : ''}${r.conc ? ' has-conc' : ''}">
+        <div class="mm-c mm-name">${box(rp + '.name', r.name, '試薬名')}</div>
+        <div class="mm-c mm-vol"><span class="dil-in">${sel(rp + '.kind', r.kind === 'rest' ? 'rest' : r.kind === 'pre' && b.pre ? 'pre' : 'calc', kinds, 'mm-kind', 'data-mmkind="1"')}${vol}</span></div>
+        <div class="mm-c mm-tot"><b data-mmc="${key}-tot-${j}">${isNaN(o.tot) ? '—' : esc(fmtNum(o.tot)) + ' ' + esc(u)}</b></div>
+        <div class="mm-c mm-act">${r.conc ? '' : `<button type="button" class="mm-addconc" data-act="mmconc" data-path="${rowsPath}" data-j="${j}" title="元の濃度と希釈後の濃度を書く">＋濃度</button>`}<button type="button" class="mm-ic" data-act="mmdown" data-path="${rowsPath}" data-j="${j}" title="1つ下へ" aria-label="1つ下へ" ${j === rowsIn.length - 1 ? 'disabled' : ''}>↓</button><button type="button" class="mm-ic" data-act="mmdup" data-path="${rowsPath}" data-j="${j}" title="複製" aria-label="複製">⧉</button><button type="button" class="mm-ic del" data-act="mmdel" data-path="${rowsPath}" data-j="${j}" title="削除" aria-label="削除">🗑</button></div>
+        ${conc}
+      </div>`;
+    }).join('');
+    const nVal = isPre ? c.preN : c.n, mult = isPre ? comp.mult : c.mult;
+    return `<div class="mm-sec${isPre ? ' pre' : ''}">
+      <div class="mm-sech"><b>${title}</b><span class="mm-sub" data-mmc="${key}-sub">${esc(mmSubText(b, nVal, mult))}</span></div>
+      <div class="mm-row mm-head"><div class="mm-c mm-name">試薬</div><div class="mm-c mm-vol">1反応あたりの容量</div><div class="mm-c mm-tot">合計</div><div class="mm-c mm-act"></div></div>
+      ${rowsHtml}
+      <button type="button" class="mm-add" data-act="mmadd" data-path="${rowsPath}">＋ 試薬を追加</button>
+      <div class="mm-row mm-foot"><div class="mm-c mm-name">合計</div><div class="mm-c mm-vol" data-mmc="${key}-sum1">${esc(fmtNum(comp.sum1))} ${esc(c.tu)}</div><div class="mm-c mm-tot" data-mmc="${key}-sumN">${isNaN(comp.sumN) ? '—' : esc(fmtNum(comp.sumN)) + ' ' + esc(c.tu)}</div><div class="mm-c mm-act"></div></div>
+      <div class="mm-warn" data-mmc="${key}-warn">${mmWarnHtml(comp, c.tu)}</div>
     </div>`;
-  }).join('');
+  };
   return `<div class="mm-ed" data-mmbp="${bp}">
     <div class="dil-card mm-cond">
       <div class="dil-card-h"><span aria-hidden="true">✏️</span> 反応条件</div>
       <div class="dil-grid">
-        ${fld('見出し', box(bp + '.label', b.label, 'Master mix'))}
-        ${fld('反応数', box(bp + '.n', b.n, '空欄＝毎回入力'), '空欄にすると、記録を書くときに毎回入力')}
+        ${fld('PCRの種類', sel(bp + '.preset', preset, [['gradient', '温度Gradient PCR'], ['quickchange', 'QuickChange'], ['touchdown', 'Touch down'], ['', '自分で入力']], 'mm-preset', `data-mmpreset="${bp}" data-prev="${preset}"`), '選ぶと、pre-mix と Master mix の量が自動で入ります', 'dil-wide')}
+        ${fld('Master mix の見出し', box(bp + '.label', b.label, '〇Master mix'))}
+        ${fld('Master mix の反応数', box(bp + '.n', b.n, '空欄＝毎回入力'), '空欄にすると、記録を書くときに毎回入力')}
         ${fld('1反応あたりの総容量', box(bp + '.total', b.total, '10') + sel(bp + '.total_unit', VOL_UNITS[b.total_unit] ? b.total_unit : 'uL', MM_UNITS))}
-        ${fld('余剰分', box(bp + '.extra', b.extra, '1') + sel(bp + '.extra_unit', b.extra_unit === 'pct' ? 'pct' : 'rxn', [['rxn', '＋反応'], ['pct', '％']]), 'ピペットのロスに備えて多めに作る量')}
+        ${fld('余剰分', box(bp + '.extra', b.extra, '1') + sel(bp + '.extra_unit', b.extra_unit === 'pct' ? 'pct' : 'rxn', [['rxn', '＋反応'], ['pct', '％']]), 'ピペットのロスに備えて多めに作る量（pre-mix にも同じだけ）')}
+        ${b.pre ? `${fld('pre-mix の見出し', box(bp + '.pre.label', b.pre.label, '〇pre-mix'))}
+        ${fld('pre-mix の反応数', box(bp + '.pre.n', b.pre.n, '空欄＝毎回入力'), 'まとめて作るサンプル数')}
+        ${fld('pre-mix の1反応あたりの量', box(bp + '.pre.total', b.pre.total, '8.9') + `<span class="dil-u">${esc(c.tu)}</span>`, 'Master mix の「pre-mix」の行にこの量が入ります')}` : ''}
+        <div class="dil-f dil-wide"><label class="dil-switch"><input type="checkbox" data-act="mmpre" data-path="${bp}" ${b.pre ? 'checked' : ''}><span class="dil-sw" aria-hidden="true"></span>pre-mix を分けて作る（stMilliQ・Buffer・dNTP・ポリメラーゼをまとめて作る）</label></div>
       </div>
     </div>
     <div class="dil-card mm-table">
-      <div class="dil-card-h"><span aria-hidden="true">🧪</span> ピペッティング表<span class="mm-sub" data-mmc="sub">${esc(mmSubText(b, c))}</span></div>
+      <div class="dil-card-h"><span aria-hidden="true">🧪</span> ピペッティング表</div>
       <div class="mm-list">
-        <div class="mm-row mm-head"><div class="mm-c mm-name">試薬</div><div class="mm-c mm-vol">1反応あたりの容量</div><div class="mm-c mm-cc">ストック濃度 → 最終濃度</div><div class="mm-c mm-tot">合計</div><div class="mm-c mm-act"></div></div>
-        ${rowsHtml}
-        <button type="button" class="mm-add" data-act="mmadd" data-path="${bp}.rows">＋ 試薬を追加</button>
-        <div class="mm-row mm-foot"><div class="mm-c mm-name">合計</div><div class="mm-c mm-vol" data-mmc="sum1">${esc(fmtNum(c.sum1))} ${esc(c.tu)}</div><div class="mm-c mm-cc"></div><div class="mm-c mm-tot" data-mmc="sumN">${isNaN(c.sumN) ? '—' : esc(fmtNum(c.sumN)) + ' ' + esc(c.tu)}</div><div class="mm-c mm-act"></div></div>
-        <div class="mm-warn" data-mmc="warn">${mmWarnHtml(b, c)}</div>
+        ${b.pre ? list('p', b.pre.label || '〇pre-mix', b.pre.rows, c.pre, `${bp}.pre.rows`, true) : ''}
+        ${list('m', b.label || '〇Master mix', b.rows, c, `${bp}.rows`, false)}
       </div>
     </div>
   </div>`;
 }
-function mmSubText(b, c) {
+function mmSubText(b, n, mult) {
   const ex = mmExtraText(b);
-  return `${isNaN(c.n) ? '反応数は記録を書くときに入力' : fmtNum(c.n) + '反応'}${ex ? ' · ＋' + ex : ''}${isNaN(c.mult) ? '' : ' · ×' + fmtNum(c.mult) + ' で計算'}`;
+  return `${isNaN(n) ? '反応数は記録を書くときに入力' : fmtNum(n) + '反応'}${ex ? ' · ＋' + ex : ''}${isNaN(mult) ? '' : ' · ×' + fmtNum(mult) + ' で計算'}`;
 }
-function mmWarnHtml(b, c) {
-  if (c.rows.some(o => o.neg)) return '⚠ ほかの試薬の合計が、1反応あたりの総容量を超えています（「全体−他」がマイナス）。';
-  if (!c.rows.some(o => o.kind === 'rest') && !isNaN(c.total) && Math.abs(c.sum1 - c.total) > 1e-6) return `ℹ 試薬の合計（${fmtNum(c.sum1)} ${c.tu}）が総容量（${fmtNum(c.total)} ${c.tu}）と違います。水などの行を「全体−他」にすると、自動で合わせられます。`;
+function mmWarnHtml(comp, tu) {
+  if (comp.rows.some(o => o.neg)) return '⚠ ほかの試薬の合計が、1反応あたりの量を超えています（「全体−他」がマイナス）。';
+  if (!comp.rows.some(o => o.kind === 'rest') && !isNaN(comp.total) && Math.abs(comp.sum1 - comp.total) > 1e-6) return `ℹ 試薬の合計（${fmtNum(comp.sum1)} ${tu}）が1反応あたりの量（${fmtNum(comp.total)} ${tu}）と違います。水などの行を「全体−他」にすると、自動で合わせられます。`;
   return '';
 }
 // 入力するたびに、計算した所だけ描き直す（入力欄はそのまま）
 function refreshMM(root, doc, t) {
   const w = t.closest && t.closest('[data-mmbp]');
   if (!w) return;
-  const b = getPath(doc, w.dataset.mmbp);
+  const bp = w.dataset.mmbp, b = getPath(doc, bp);
   if (!b) return;
   const c = mmCompute(b);
   const set = (k, v) => { const e = w.querySelector(`[data-mmc="${k}"]`); if (e) e.textContent = v; };
-  c.rows.forEach((o, j) => {
-    const u = b.rows[j].unit || 'uL';
-    set('tot-' + j, isNaN(o.tot) ? '—' : `${fmtNum(o.tot)} ${u}`);
-    set('rest-' + j, isNaN(o.per1) ? '—' : fmtNum(o.per1));
-    const fe = w.querySelector(`[data-mmc-ph="fin-${j}"]`); if (fe) fe.placeholder = isNaN(o.final) ? '最終濃度' : fmtNum(o.final);
-    const pe = w.querySelector(`input[data-bind="${w.dataset.mmbp}.rows.${j}.per1"]`); if (pe && o.auto) pe.placeholder = fmtNum(o.per1);
-    const row = w.querySelectorAll('.mm-row:not(.mm-head):not(.mm-foot)')[j]; if (row) row.classList.toggle('neg', !!o.neg);
-  });
-  set('sum1', `${fmtNum(c.sum1)} ${c.tu}`);
-  set('sumN', isNaN(c.sumN) ? '—' : `${fmtNum(c.sumN)} ${c.tu}`);
-  set('sub', mmSubText(b, c));
-  set('warn', mmWarnHtml(b, c));
+  const one = (key, rowsIn, comp, rowsPath, n) => {
+    if (!comp) return;
+    comp.rows.forEach((o, j) => {
+      const u = rowsIn[j].unit || 'uL';
+      set(`${key}-tot-${j}`, isNaN(o.tot) ? '—' : `${fmtNum(o.tot)} ${u}`);
+      set(`${key}-rest-${j}`, isNaN(o.per1) ? '—' : fmtNum(o.per1));
+      const fe = w.querySelector(`[data-mmc-ph="${key}-fin-${j}"]`); if (fe) fe.placeholder = isNaN(o.final) ? '例 0.5' : fmtNum(o.final);
+      const pe = w.querySelector(`input[data-bind="${rowsPath}.${j}.per1"]`); if (pe && o.auto) pe.placeholder = fmtNum(o.per1);
+    });
+    set(`${key}-sum1`, `${fmtNum(comp.sum1)} ${c.tu}`);
+    set(`${key}-sumN`, isNaN(comp.sumN) ? '—' : `${fmtNum(comp.sumN)} ${c.tu}`);
+    set(`${key}-sub`, mmSubText(b, n, comp.mult));
+    set(`${key}-warn`, mmWarnHtml(comp, c.tu));
+  };
+  if (b.pre) one('p', b.pre.rows, c.pre, `${bp}.pre.rows`, c.preN);
+  one('m', b.rows, c, `${bp}.rows`, c.n);
 }
 // ---------- 段階希釈：編集欄（印刷の様式とは別。見やすさ優先） ----------
 //   左＝入力、右＝結果（入力するとすぐ変わる）、下＝チューブの並び。段ごとの設定はたたんでおく
@@ -1200,12 +1294,7 @@ function newBlock(type) {
     case 'image': return { type, src: '', width: 100 };
     case 'pagebreak': return { type };
     case 'gibson': return { type, label: 'Gibson assembly', note: '', vec_mass: '50', ratio: '1', max: '5', mult: '1', water: 'stMilliQ', control: true, mm_show: true, mm: DEFAULT_GIB_MM(), frags: [{ name: '', bp: '', conc: '' }, { name: '', bp: '', conc: '', ratio: '' }] };
-    case 'mastermix': return { type, label: 'Master mix', n: '', total: '10', total_unit: 'uL', extra: '1', extra_unit: 'rxn', rows: [
-      { name: '10× Buffer', kind: 'calc', per1: '1', unit: 'uL' }, { name: 'dNTPs (2 mM each)', kind: 'calc', per1: '1', unit: 'uL' },
-      { name: 'Forward primer', kind: 'calc', per1: '0.3', unit: 'uL' }, { name: 'Reverse primer', kind: 'calc', per1: '0.3', unit: 'uL' },
-      { name: 'DNA polymerase', kind: 'calc', per1: '0.2', unit: 'uL' },
-      { name: 'Template', kind: 'calc', per1: '', unit: 'uL', conc: true, stock: '', stock_unit: 'ng/uL', final: '', final_unit: 'ng/uL' },
-      { name: 'stMilliQ', kind: 'rest', per1: '', unit: 'uL' }] };
+    case 'mastermix': return mmNewBlock();
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };
     case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
@@ -1606,6 +1695,12 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
     const t = e.target;
     if (!t.dataset.bind) return;
     applyBind(doc, t);
+    if (e.type === 'change' && t.dataset.mmpreset) {
+      const mb = getPath(doc, t.dataset.mmpreset), name = (MM_PRESETS[t.value] || {}).name;
+      if (name && !confirm(`PCRの種類を「${name}」にすると、pre-mix と Master mix の試薬と量を「${name}」の値に入れ替えます。よろしいですか？（反応数と見出しはそのまま）`)) { mb.preset = t.dataset.prev || ''; render(); return; }
+      if (name) mmApplyPreset(mb, t.value);
+    }
+    if (e.type === 'change' && t.dataset.mmkind) mmRestTop(getPath(doc, t.dataset.bind.replace(/\.\d+\.kind$/, '')));
     refreshDil(el, doc, t);
     refreshMM(el, doc, t);
     if (t.dataset.bind === 'kana' && e.type === 'input') doc.kana_manual = !!t.value.trim();   // 自分で直したら自動で上書きしない（空にすると自動に戻る）
@@ -1629,11 +1724,16 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
     else if (a === 'unbeside') delete B[i].beside;
     else if (a === 'unw') delete B[i].w;
     else if (a === 'rowadd') getPath(doc, t.dataset.path).push({ name: '', kind: 'calc', per1: '', unit: 'uL', note: '' });
-    else if (a === 'mmadd') { const arr = getPath(doc, t.dataset.path), k = arr.findIndex(r => r.kind === 'rest'); arr.splice(k < 0 ? arr.length : k, 0, { name: '', kind: 'calc', per1: '', unit: 'uL' }); }   // 「全体−他」の行（水など）より上に足す
+    else if (a === 'mmadd') { const arr = getPath(doc, t.dataset.path); arr.push({ name: '', kind: 'calc', per1: '', unit: 'uL' }); mmRestTop(arr); }   // 下に足す（「全体−他」の行は一番上のまま）
     else if (a === 'mmdel') { const arr = getPath(doc, t.dataset.path); if (!confirm(`「${arr[+t.dataset.j].name || 'この試薬'}」の行を消しますか？`)) return; arr.splice(+t.dataset.j, 1); }
-    else if (a === 'mmdown') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; if (j < arr.length - 1) [arr[j + 1], arr[j]] = [arr[j], arr[j + 1]]; }
-    else if (a === 'mmdup') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; arr.splice(j + 1, 0, clone(arr[j])); }
-    else if (a === 'mmconc') { const r = getPath(doc, t.dataset.path)[+t.dataset.j]; r.conc = !r.conc; if (r.conc) { r.stock_unit = r.stock_unit || 'uM'; r.final_unit = r.stock_unit; } }
+    else if (a === 'mmdown') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; if (j < arr.length - 1) [arr[j + 1], arr[j]] = [arr[j], arr[j + 1]]; mmRestTop(arr); }
+    else if (a === 'mmdup') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; const cp = clone(arr[j]); if (cp.kind === 'rest' || cp.kind === 'pre') cp.kind = 'calc'; arr.splice(j + 1, 0, cp); mmRestTop(arr); }
+    else if (a === 'mmpre') {
+      const mb = getPath(doc, t.dataset.path);
+      if (mb.pre) { if (!confirm('pre-mix を分けずに、Master mix だけにしますか？（pre-mix の試薬と量は消えます）')) { render(); return; } delete mb.pre; mb.rows = mb.rows.filter(r => r.kind !== 'pre'); if (!mb.rows.some(r => r.kind === 'rest')) mb.rows.unshift({ name: 'stMilliQ', kind: 'rest', per1: '', unit: 'uL' }); mb.preset = ''; }
+      else { const d = mmPresetData(mb.preset) || mmPresetData('gradient'); mb.pre = { label: '〇pre-mix', n: '', total: d.pre.total, rows: d.pre.rows }; mb.rows = mb.rows.filter(r => r.kind !== 'rest'); mb.rows.unshift({ name: 'pre-mix', kind: 'pre', per1: '', unit: 'uL' }); }
+    }
+    else if (a === 'mmconc') { const r = getPath(doc, t.dataset.path)[+t.dataset.j]; r.conc = !r.conc; if (r.conc) { r.stock_unit = r.stock_unit || 'ng/uL'; r.final_unit = r.final_unit || r.stock_unit; } }
     else if (a === 'pcradd') getPath(doc, t.dataset.path).push({ t: '', d: '' });
     else if (a === 'rowdel') getPath(doc, t.dataset.path).splice(+t.dataset.j, 1);
     else if (a === 'rowup') { const arr = getPath(doc, t.dataset.path), j = +t.dataset.j; if (j > 0) [arr[j - 1], arr[j]] = [arr[j], arr[j - 1]]; }

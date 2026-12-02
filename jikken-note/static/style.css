@@ -930,3 +930,27 @@ html[data-theme="night"] .quiz-exp { background: #18302a; border-color: #2d5a4c;
 html[data-theme="night"] .quiz-c.ok { background: #1f4238; color: #bfeadb; }
 html[data-theme="night"] .quiz-c.ng { background: #3a1f25; color: #ffb3bd; }
 @media (prefers-reduced-motion: reduce) { .quiz-ch { animation: none; } }
+
+/* ===== Master mix：pre-mix／PCRの種類／濃度の欄（つぶれないように1行を広く使う）===== */
+.mm-sec + .mm-sec { margin-top: 18px; padding-top: 12px; border-top: 2px dashed var(--line); }
+.mm-sech { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; margin: 4px 0 2px; }
+.mm-sech b { font-size: 15px; }
+.mm-cond select.mm-preset { height: 40px; flex: 1; font-size: 15px; font-weight: 700; border-radius: 10px; }
+.mm-row { grid-template-columns: minmax(140px, 1.6fr) minmax(190px, 1.4fr) 90px auto; grid-template-areas: "name vol tot act" "conc conc conc conc"; }
+.mm-row .mm-name { grid-area: name; } .mm-row .mm-vol { grid-area: vol; } .mm-row .mm-tot { grid-area: tot; } .mm-row .mm-act { grid-area: act; }
+.mm-concrow { grid-area: conc; display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; padding: 8px 10px; background: var(--accent-soft); border-radius: 10px; }
+.mm-concf { display: flex; flex-direction: column; gap: 2px; flex: 1 1 190px; min-width: 180px; }
+.mm-concf .dil-in > input[type=text] { flex: 1; min-width: 4.5em; height: 36px; }
+.mm-concf .dil-in > select.dil-u { height: 36px; max-width: 7.5em; }
+.mm-cl { font-size: 11px; font-weight: 700; color: var(--sub); }
+.mm-concrow .mm-to { padding-bottom: 8px; }
+.mm-concrow .mm-mini { margin-bottom: 6px; }
+.mm-conch { flex-basis: 100%; font-size: 11px; color: var(--sub); }
+.mm-act { flex-wrap: wrap; align-items: center; }
+.mm-foot { grid-template-areas: "name vol tot act"; }
+@container (max-width: 760px) {
+  .mm-row { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name name act" "vol vol tot" "conc conc conc"; }
+  .mm-foot { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name vol tot"; }
+  .mm-foot .mm-act { display: none; }
+}
+html[data-theme="night"] .mm-concrow { background: var(--surf2); }

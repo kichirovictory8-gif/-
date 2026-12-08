@@ -83,7 +83,8 @@ function countBlanks(doc) {
     if (b.pre && !b.pre.auto_n && (b.pre.n === '' || b.pre.n == null)) c++;
   }
   for (const b of blocks) if (b.type === 'gibson') {
-    for (const f of b.frags || []) for (const k of ['bp', 'conc']) if (f[k] === '' || f[k] == null) c++;
+    ensureGibson(b);
+    for (const s2 of b.sets) for (const f of s2.frags || []) for (const k of ['bp', 'conc']) if (f[k] === '' || f[k] == null) c++;
     if (b.mm && b.mm_show !== false && (b.mm.n === '' || b.mm.n == null)) c++;
   }
   return c;
@@ -1079,24 +1080,7 @@ document.addEventListener('click', e => {
 //   分子量(g/mol) = 長さ(bp) × 660、モル(pmol) = 質量(ng) ÷ 分子量 × 1000
 //   vector は質量を固定（初期値 50ng）、insert は vector のモル × 比率（初期値 1）
 //   必要量(uL) = 質量(ng) ÷ 濃度(ng/uL)。合計が上限（初期値 5uL）を超えたら濃縮が必要
-function gibCompute(b) {
-  const fr = b.frags || [];
-  const vec = fr[0] || {};
-  const vMass = num(b.vec_mass), bpm = num(b.bp_mw) || 660;
-  const vMw = num(vec.bp) * bpm;
-  const vPmol = vMass / vMw * 1000;
-  const rows = fr.map((f, k) => {
-    const mw = num(f.bp) * bpm;
-    const ratio = k === 0 ? 1 : (isNaN(num(f.ratio)) ? (num(b.ratio) || 1) : num(f.ratio));
-    const pmol = k === 0 ? vPmol : vPmol * ratio;
-    const mass = k === 0 ? vMass : pmol * mw / 1000;
-    const vol = mass / num(f.conc);
-    return { k, f, mw, ratio, pmol, mass, vol };
-  });
-  const sum = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
-  const ready = rows.every(r => !isNaN(r.vol));
-  return { rows, sum, ready, max: num(b.max) || 5, mult: num(b.mult) || 1 };
-}
+//   vector/insert の表は複数作れる（sets）。Master mix と T5 exo の希釈は全体で1つ（まとめ作り）
 // Master mix（1倍量で合計 15uL。stMilliQ は残り）。試薬と量の計算（1量 × 倍量）をそのまま使う
 const DEFAULT_GIB_MM = () => ({
   type: 'materials', label: '【Master mix】', mode: 'sample', nunit: '倍量', n: '', total: '15', total_unit: 'uL',
@@ -1108,9 +1092,60 @@ const DEFAULT_GIB_MM = () => ({
     { name: 'Prime Star HS DNA Polymerase(2.5U/uL)', kind: 'calc', per1: '0.2', unit: 'uL', note: '' },
   ],
 });
+function gibNewSet() {
+  return { vec_mass: '50', ratio: '1', max: '5', control: true, label: '', dry: {}, frags: [{ name: '', bp: '', conc: '' }, { name: '', bp: '', conc: '', ratio: '' }] };
+}
+// 古い形（b.frags など）を新しい形（b.sets）に直す。何度呼んでも安全
+function ensureGibson(b) {
+  if (!b.mm) b.mm = DEFAULT_GIB_MM();
+  if (!b.t5 || typeof b.t5 !== 'object') b.t5 = { show: true };
+  if (!Array.isArray(b.sets)) {
+    b.sets = [{
+      vec_mass: b.vec_mass, ratio: b.ratio, max: b.max, control: b.control, label: '',
+      dry: (b.dry && typeof b.dry === 'object') ? b.dry : {},
+      frags: Array.isArray(b.frags) ? b.frags : [{ name: '', bp: '', conc: '' }, { name: '', bp: '', conc: '', ratio: '' }],
+    }];
+    delete b.frags; delete b.vec_mass; delete b.ratio; delete b.max; delete b.control; delete b.dry;
+  }
+  for (const s of b.sets) {
+    if (!Array.isArray(s.frags)) s.frags = [{ name: '', bp: '', conc: '' }, { name: '', bp: '', conc: '', ratio: '' }];
+    if (!s.dry || typeof s.dry !== 'object') s.dry = {};
+  }
+}
+function gibCompute(set, b) {
+  const fr = set.frags || [];
+  const vec = fr[0] || {};
+  const vMass = num(set.vec_mass), bpm = num(b.bp_mw) || 660;
+  const vMw = num(vec.bp) * bpm;
+  const vPmol = vMass / vMw * 1000;
+  const defRatio = num(set.ratio) || 1;
+  const rows = fr.map((f, k) => {
+    const mw = num(f.bp) * bpm;
+    const ratio = k === 0 ? 1 : (isNaN(num(f.ratio)) ? defRatio : num(f.ratio));
+    const pmol = k === 0 ? vPmol : vPmol * ratio;
+    const mass = k === 0 ? vMass : pmol * mw / 1000;
+    const vol = mass / num(f.conc);
+    return { k, f, mw, ratio, pmol, mass, vol };
+  });
+  const sum = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
+  const ready = rows.every(r => !isNaN(r.vol));
+  return { rows, sum, ready, max: num(set.max) || 5, vecMass: vMass };
+}
+// T5 exo の希釈：1×ISO で 1/factor。Master mix に必要な量（1倍量の T5 量 × 倍量）が足りるように作る
+function gibT5(b) {
+  const idx = (b.mm.rows || []).findIndex(r => /T5/i.test(r.name || ''));
+  const per1 = idx >= 0 ? num(b.mm.rows[idx].per1) : NaN;
+  const n = num(b.mm.n);
+  const needed = (!isNaN(per1) && !isNaN(n)) ? per1 * n : NaN;
+  const factor = num(b.t5.factor) || 25;
+  let make = num(b.t5.make);
+  if (isNaN(make)) make = needed;
+  const stock = isNaN(make) ? NaN : make / factor;
+  const iso = isNaN(make) ? NaN : make - stock;
+  return { per1, n, needed, factor, make, stock, iso };
+}
 function renderGibson(b, bp, ctx) {
-  if (!b.mm) b.mm = DEFAULT_GIB_MM();   // 以前に作った Gibson ブロックにも Master mix を出す
-  const g = gibCompute(b);
+  ensureGibson(b);
   const sub = { ...ctx, mode: ctx.mode === 'fill' ? 'print' : ctx.mode };
   const f2 = x => isNaN(x) || !isFinite(x) ? '' : x.toFixed(2);   // 必要量は小数第2位まで
   const f3 = x => isNaN(x) || !isFinite(x) ? '' : x.toFixed(3);
@@ -1118,71 +1153,94 @@ function renderGibson(b, bp, ctx) {
   const field = (path, val, ph, w) => ctx.mode === 'fill'
     ? `<input class="vin${val === '' || val == null ? ' empty' : ''}" data-num="1" data-path="${path}" data-key="${path}" value="${esc(val ?? '')}" placeholder="${ph}" style="width:${w}">`
     : (val !== '' && val != null ? `<span class="vf">${esc(val)}</span>` : `<span class="vf blank" style="min-width:${w}">&nbsp;</span>`);
-  const multCol = g.mult !== 1;
-  const trs = g.rows.map(r => `<tr><td class="lft">${r.k === 0 ? 'vector' : 'insert'}</td>
-    <td class="lft">${field(`${bp}.frags.${r.k}.name`, r.f.name, '断片名', '6em')}</td>
-    <td class="num">${field(`${bp}.frags.${r.k}.bp`, r.f.bp, 'bp', '4em')}</td>
-    <td class="num">${calc(isNaN(r.mw) ? '' : Math.round(r.mw).toLocaleString())}</td>
-    <td class="num">${r.k === 0 ? esc(fmtNum(num(b.vec_mass))) : calc(isNaN(r.mass) ? '' : r.mass.toFixed(1))}</td>
-    <td class="num">${calc(f3(r.pmol))}</td>
-    <td class="num">${field(`${bp}.frags.${r.k}.conc`, r.f.conc, 'ng/uL', '4em')}</td>
-    <td class="num need">${calc(f2(r.vol))}</td>${multCol ? `<td class="num need">${calc(f2(r.vol * g.mult))}</td>` : ''}</tr>`).join('');
-  const head = `<div class="blk-h" data-part="h">【${inlineFmt(b.label || 'Gibson assembly', sub)}】<span class="extra">${b.note ? inlineFmt(b.note, sub) : ''}</span></div>`;
-  const table = `<table class="grid gib-t" data-part="table"><tr class="hr"><td></td><td>断片名</td><td>長さ<br>(bp)</td><td>分子量<br>(g/mol)</td><td>質量<br>(ng)</td><td>モル<br>(pmol)</td><td>濃度<br>(ng/uL)</td><td>必要量<br>(uL)</td>${multCol ? `<td>×${esc(fmtNum(g.mult))}<br>(uL)</td>` : ''}</tr>${trs}</table>`;
-  // 断片（サンプル）＝vector＋insert＋stMilliQ、断片（Control）＝vector＋stMilliQ。どちらも合計 g.max uL
+  const mult = num(b.mult) || 1, multCol = mult !== 1;
+  const multi = b.sets.length > 1;
   const water = esc(b.water || 'stMilliQ');
-  const mix = (title, rows, dryKey, part) => {
-    const ready = rows.every(r => !isNaN(r.vol));
-    const sum = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
-    const over = ready && sum > g.max + 1e-9;
-    const nm = r => `${r.k === 0 ? 'vector' : 'insert'}${r.f.name ? `（${inlineFmt(r.f.name, sub)}）` : ''}`;
-    const tr = rows.map(r => `<tr><td class="nm">・${nm(r)}</td><td>：</td><td class="amt">${calc(f2(r.vol))}uL</td></tr>`).join('')
-      + `<tr><td class="nm">・${water}</td><td>：</td><td class="amt">${ready && !over ? calc(f2(g.max - sum)) : calc('')}uL</td></tr>`
-      + `<tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${esc(fmtNum(g.max))}uL</td></tr>`;
-    const warn = over ? `<div class="gib-msg red">断片の合計が ${f2(sum)} uL で ${esc(fmtNum(g.max))} uL を超えるため、減圧乾燥で濃縮します。</div>` : '';
-    // 減圧乾燥が必要なとき：vector・insert をそれぞれ減圧乾燥 → 乾燥後の量（自分で入力）＋ stMilliQ で合計 g.max uL
-    let dry = '';
-    if (over) {
-      if (!b.dry || typeof b.dry !== 'object') b.dry = {};
-      if (!Array.isArray(b.dry[dryKey])) b.dry[dryKey] = [];
-      const dv = rows.map(r => num(b.dry[dryKey][r.k]));
-      const dsum = dv.reduce((a, v) => a + (isNaN(v) ? 0 : v), 0);
-      const allIn = dv.every(v => !isNaN(v));
-      const left = g.max - dsum;
-      const bad = allIn && left < -1e-9;
-      const what = rows.length > 1 ? 'vector と insert をそれぞれ' : 'vector を';
-      dry = `<div class="gib-flow">↓</div><div class="gib-step">・${what}減圧乾燥</div>
-        <div class="gib-flow">↓</div>
-        <div>〈${title}・減圧乾燥後〉</div><table class="mat-t">
-          ${rows.map((r, j) => `<tr><td class="nm">・${nm(r)}</td><td>：</td><td class="amt">${field(`${bp}.dry.${dryKey}.${r.k}`, b.dry[dryKey][r.k], f2(r.vol), '3.5em')}uL</td></tr>`).join('')}
-          <tr><td class="nm">・${water}</td><td>：</td><td class="amt">${allIn && !bad ? calc(f2(left)) : calc('')}uL</td></tr>
-          <tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${esc(fmtNum(g.max))}uL</td></tr></table>
-        ${bad ? `<div class="gib-msg red">乾燥後の合計が ${f2(dsum)} uL で ${esc(fmtNum(g.max))} uL を超えています。もう少し乾燥させてください。</div>` : ''}`;
-    }
-    return `<div class="gib-mix" data-part="${part}"><div>〈${title}〉</div><table class="mat-t">${tr}</table>${warn}${dry}</div>`;
+  const renderSet = (set, si) => {
+    const g = gibCompute(set, b);
+    const sp = `${bp}.sets.${si}`;
+    const trs = g.rows.map(r => `<tr><td class="lft">${r.k === 0 ? 'vector' : 'insert'}</td>
+      <td class="lft">${field(`${sp}.frags.${r.k}.name`, r.f.name, '断片名', '6em')}</td>
+      <td class="num">${field(`${sp}.frags.${r.k}.bp`, r.f.bp, 'bp', '4em')}</td>
+      <td class="num">${calc(isNaN(r.mw) ? '' : Math.round(r.mw).toLocaleString())}</td>
+      <td class="num">${r.k === 0 ? esc(fmtNum(g.vecMass)) : calc(isNaN(r.mass) ? '' : r.mass.toFixed(1))}</td>
+      <td class="num">${calc(f3(r.pmol))}</td>
+      <td class="num">${field(`${sp}.frags.${r.k}.conc`, r.f.conc, 'ng/uL', '4em')}</td>
+      <td class="num need">${calc(f2(r.vol))}</td>${multCol ? `<td class="num need">${calc(f2(r.vol * mult))}</td>` : ''}</tr>`).join('');
+    const setHead = multi ? `<div class="gib-seth">〈${inlineFmt(set.label || ('反応' + (si + 1)), sub)}〉</div>` : '';
+    const table = `<table class="grid gib-t"${si === 0 && !multi ? ' data-part="table"' : ''}><tr class="hr"><td></td><td>断片名</td><td>長さ<br>(bp)</td><td>分子量<br>(g/mol)</td><td>質量<br>(ng)</td><td>モル<br>(pmol)</td><td>濃度<br>(ng/uL)</td><td>必要量<br>(uL)</td>${multCol ? `<td>×${esc(fmtNum(mult))}<br>(uL)</td>` : ''}</tr>${trs}</table>`;
+    const mix = (title, rows, dryKey, part) => {
+      const ready = rows.every(r => !isNaN(r.vol));
+      const sumv = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
+      const over = ready && sumv > g.max + 1e-9;
+      const nm = r => `${r.k === 0 ? 'vector' : 'insert'}${r.f.name ? `（${inlineFmt(r.f.name, sub)}）` : ''}`;
+      const tr = rows.map(r => `<tr><td class="nm">・${nm(r)}</td><td>：</td><td class="amt">${calc(f2(r.vol))}uL</td></tr>`).join('')
+        + `<tr><td class="nm">・${water}</td><td>：</td><td class="amt">${ready && !over ? calc(f2(g.max - sumv)) : calc('')}uL</td></tr>`
+        + `<tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${esc(fmtNum(g.max))}uL</td></tr>`;
+      const warn = over ? `<div class="gib-msg red">断片の合計が ${f2(sumv)} uL で ${esc(fmtNum(g.max))} uL を超えるため、減圧乾燥で濃縮します。</div>` : '';
+      let dry = '';
+      if (over) {
+        if (!Array.isArray(set.dry[dryKey])) set.dry[dryKey] = [];
+        const dv = rows.map(r => num(set.dry[dryKey][r.k]));
+        const dsum = dv.reduce((a, v) => a + (isNaN(v) ? 0 : v), 0);
+        const allIn = dv.every(v => !isNaN(v));
+        const left = g.max - dsum;
+        const bad = allIn && left < -1e-9;
+        const what = rows.length > 1 ? 'vector と insert をそれぞれ' : 'vector を';
+        dry = `<div class="gib-flow">↓</div><div class="gib-step">・${what}減圧乾燥</div>
+          <div class="gib-flow">↓</div>
+          <div>〈${title}・減圧乾燥後〉</div><table class="mat-t">
+            ${rows.map(r => `<tr><td class="nm">・${nm(r)}</td><td>：</td><td class="amt">${field(`${sp}.dry.${dryKey}.${r.k}`, set.dry[dryKey][r.k], f2(r.vol), '3.5em')}uL</td></tr>`).join('')}
+            <tr><td class="nm">・${water}</td><td>：</td><td class="amt">${allIn && !bad ? calc(f2(left)) : calc('')}uL</td></tr>
+            <tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${esc(fmtNum(g.max))}uL</td></tr></table>
+          ${bad ? `<div class="gib-msg red">乾燥後の合計が ${f2(dsum)} uL で ${esc(fmtNum(g.max))} uL を超えています。もう少し乾燥させてください。</div>` : ''}`;
+      }
+      return `<div class="gib-mix"${part ? ` data-part="${part}"` : ''}><div>〈${title}〉</div><table class="mat-t">${tr}</table>${warn}${dry}</div>`;
+    };
+    const one = !multi;
+    const mixes = `<div class="gib-mixes part-row">${mix('断片（サンプル）', g.rows, 's', one ? 'mix_s' : '')}${set.control !== false ? mix('断片（Control）', g.rows.slice(0, 1), 'c', one ? 'mix_c' : '') : ''}</div>`;
+    return `<div class="gib-set">${setHead}${table}${mixes}</div>`;
   };
-  const mixes = `<div class="gib-mixes part-row">${mix('断片（サンプル）', g.rows, 's', 'mix_s')}${b.control !== false ? mix('断片（Control）', g.rows.slice(0, 1), 'c', 'mix_c') : ''}</div>`;
-  const mm = b.mm_show !== false ? `<div class="gib-mm" data-part="mm">${renderMaterials(b.mm, `${bp}.mm`, ctx)}</div>` : '';
-  return `<div class="gib">${head}${table}${mixes}${mm}</div>` + (ctx.mode === 'fill' ? `<details class="fig-ed no-print"><summary>この表を編集（insert の数・比率・倍量・Master mix など）</summary>${gibEdHtml(b, bp)}</details>` : '');
+  const sets = b.sets.map(renderSet).join(multi ? '<div class="gap"></div>' : '');
+  const head = `<div class="blk-h" data-part="h">【${inlineFmt(b.label || 'Gibson assembly', sub)}】<span class="extra">${b.note ? inlineFmt(b.note, sub) : ''}</span></div>`;
+  // Master mix（まとめ作り。全体で1つ）と、その下の T5 exo 希釈
+  const t5 = gibT5(b);
+  const t5Html = b.t5.show !== false ? `<div class="gib-t5"><div>〈T5 exo の希釈（1×ISO で 1/${esc(fmtNum(t5.factor))}）〉</div><table class="mat-t">
+      <tr><td class="nm">・T5 exo（原液）</td><td>：</td><td class="amt">${calc(f2(t5.stock))}uL</td></tr>
+      <tr><td class="nm">・1×ISO</td><td>：</td><td class="amt">${calc(f2(t5.iso))}uL</td></tr>
+      <tr class="total"><td class="nm">　作る量</td><td>：</td><td class="amt">${field(`${bp}.t5.make`, b.t5.make, !isNaN(t5.needed) ? f2(t5.needed) : '量', '4em')}uL</td></tr></table>
+      <div class="gib-note">${!isNaN(t5.needed) ? `Master mix に必要：${esc(fmtNum(t5.per1))}×${esc(fmtNum(t5.n))}＝${f2(t5.needed)} uL（これに足りる量を作ります）` : 'Master mix の倍量を入れると、必要量から自動で計算します。'}</div></div>` : '';
+  const mm = b.mm_show !== false ? `<div class="gib-mm" data-part="mm">${renderMaterials(b.mm, `${bp}.mm`, ctx)}${t5Html}</div>` : '';
+  return `<div class="gib">${head}${sets}${mm}</div>` + (ctx.mode === 'fill' ? `<details class="fig-ed no-print"><summary>この表を編集（表の追加・insert の数・比率・Master mix・T5 exo など）</summary>${gibEdHtml(b, bp)}</details>` : '');
 }
 function gibEdHtml(b, bp) {
-  const fr = b.frags || [];
-  if (!b.mm) b.mm = DEFAULT_GIB_MM();
+  ensureGibson(b);
   const mp = `${bp}.mm`;
+  const multi = b.sets.length > 1;
+  const setEd = (set, si) => {
+    const sp = `${bp}.sets.${si}`;
+    const fr = set.frags;
+    return `<div class="gib-set-ed"><div class="row">
+      ${multi ? `<b>表 ${si + 1}</b> 名前 ${inp(sp + '.label', set.label, '例：反応A', '120px')}` : ''}
+      vector の質量 ${inp(sp + '.vec_mass', set.vec_mass, '50', '50px')} ng
+      insert の比率（vector=1） ${inp(sp + '.ratio', set.ratio, '1', '40px')}
+      断片の合計 ${inp(sp + '.max', set.max, '5', '40px')} uL
+      <label><input type="checkbox" data-bind="${sp}.control" ${set.control !== false ? 'checked' : ''}> Control も表示</label>
+      ${multi ? `<button type="button" class="small danger" data-fig="set-del" data-path="${bp}" data-si="${si}">この表を削除</button>` : ''}</div>
+      <table class="ed"><tr><th></th><th>断片名</th><th>長さ(bp)</th><th>濃度(ng/uL)</th><th>比率（空欄＝共通）</th><th></th></tr>
+      ${fr.map((f, k) => `<tr><td>${k === 0 ? 'vector' : 'insert ' + k}</td><td>${inp(`${sp}.frags.${k}.name`, f.name, k === 0 ? '例：pHK197④' : '例：pHK197③')}</td>
+        <td>${inp(`${sp}.frags.${k}.bp`, f.bp, '', '70px')}</td><td>${inp(`${sp}.frags.${k}.conc`, f.conc, '', '70px')}</td>
+        <td>${k === 0 ? '' : inp(`${sp}.frags.${k}.ratio`, f.ratio, set.ratio || '1', '50px')}</td>
+        <td>${k === 0 || fr.length <= 2 ? '' : `<button type="button" class="small" data-fig="gib-del" data-path="${bp}" data-si="${si}" data-k="${k}">×</button>`}</td></tr>`).join('')}</table>
+      <button type="button" class="small" data-fig="gib-add" data-path="${bp}" data-si="${si}">＋ insert を追加</button></div>`;
+  };
   return `<div class="row">見出し ${inp(bp + '.label', b.label, 'Gibson assembly', '150px')} 続けて ${inp(bp + '.note', b.note, '（任意）', '160px')}
-    vector の質量 ${inp(bp + '.vec_mass', b.vec_mass, '50', '50px')} ng
-    insert の比率（vector=1） ${inp(bp + '.ratio', b.ratio, '1', '40px')}
-    倍量 × ${inp(bp + '.mult', b.mult, '1', '40px')}</div>
-    <div class="row" style="margin-top:6px">断片の合計 ${inp(bp + '.max', b.max, '5', '40px')} uL（${inp(bp + '.water', b.water, 'stMilliQ', '90px')} で合わせる）
-    <label><input type="checkbox" data-bind="${bp}.control" ${b.control !== false ? 'checked' : ''}> 断片（Control）＝vector＋${esc(b.water || 'stMilliQ')} も表示</label></div>
-    <table class="ed" style="margin-top:6px"><tr><th></th><th>断片名</th><th>長さ(bp)</th><th>濃度(ng/uL)</th><th>比率（空欄＝共通）</th><th></th></tr>
-    ${fr.map((f, k) => `<tr><td>${k === 0 ? 'vector' : 'insert ' + k}</td><td>${inp(`${bp}.frags.${k}.name`, f.name, k === 0 ? '例：pHK197④' : '例：pHK197③')}</td>
-      <td>${inp(`${bp}.frags.${k}.bp`, f.bp, '', '70px')}</td><td>${inp(`${bp}.frags.${k}.conc`, f.conc, '', '70px')}</td>
-      <td>${k === 0 ? '' : inp(`${bp}.frags.${k}.ratio`, f.ratio, b.ratio || '1', '50px')}</td>
-      <td>${k === 0 || fr.length <= 2 ? '' : `<button type="button" class="small" data-fig="gib-del" data-path="${bp}" data-k="${k}">×</button>`}</td></tr>`).join('')}</table>
-    <button type="button" class="small" data-fig="gib-add" data-path="${bp}">＋ insert を追加</button>
-    <div class="muted">長さ・濃度・断片名を空欄にしておくと、記録の入力画面で毎回入力する黄色の欄になります。分子量は 長さ × 660 で計算します。</div>
-    <div class="row" style="margin-top:10px"><b>Master mix</b>（1倍量の合計 ${inp(mp + '.total', b.mm.total, '15', '40px')} uL、残りの行は合計から自動）
+    倍量 × ${inp(bp + '.mult', b.mult, '1', '40px')}
+    合わせる液 ${inp(bp + '.water', b.water, 'stMilliQ', '90px')}</div>
+    ${b.sets.map(setEd).join('<hr class="ed-hr">')}
+    <button type="button" class="small" data-fig="set-add" data-path="${bp}">＋ 反応（表）を追加</button>
+    <div class="muted">長さ・濃度・断片名を空欄にしておくと、記録の入力画面で毎回入力する黄色の欄になります。分子量は 長さ × 660 で計算します。表を複数作っても、Master mix と T5 exo はまとめて1つです。</div>
+    <div class="row" style="margin-top:10px"><b>Master mix</b>（まとめ作り。1倍量の合計 ${inp(mp + '.total', b.mm.total, '15', '40px')} uL、残りの行は合計から自動）
       既定の倍量 ${inp(mp + '.n', b.mm.n, '空欄＝毎回入力', '90px')}
       <label><input type="checkbox" data-bind="${bp}.mm_show" ${b.mm_show !== false ? 'checked' : ''}> 表示する</label>
       <button type="button" class="small" data-fig="gmm-add" data-path="${bp}">＋ 試薬を追加</button>
@@ -1191,7 +1249,11 @@ function gibEdHtml(b, bp) {
     ${b.mm.rows.map((r, j) => `<tr><td>${inp(`${mp}.rows.${j}.name`, r.name)}</td>
       <td><select data-bind="${mp}.rows.${j}.kind" data-rerender="1"><option value="calc" ${r.kind !== 'rest' ? 'selected' : ''}>量</option><option value="rest" ${r.kind === 'rest' ? 'selected' : ''}>残り（合計−他）</option></select></td>
       <td>${r.kind === 'rest' ? '' : inp(`${mp}.rows.${j}.per1`, r.per1, '', '60px')}</td><td>${inp(`${mp}.rows.${j}.unit`, r.unit, 'uL', '44px')}</td>
-      <td>${inp(`${mp}.rows.${j}.note`, r.note)}</td><td><button type="button" class="small" data-fig="gmm-del" data-path="${bp}" data-k="${j}">×</button></td></tr>`).join('')}</table>`;
+      <td>${inp(`${mp}.rows.${j}.note`, r.note)}</td><td><button type="button" class="small" data-fig="gmm-del" data-path="${bp}" data-k="${j}">×</button></td></tr>`).join('')}</table>
+    <div class="row" style="margin-top:8px"><b>T5 exo の希釈</b>
+      <label><input type="checkbox" data-bind="${bp}.t5.show" ${b.t5.show !== false ? 'checked' : ''}> 表示する</label>
+      1×ISO で 1/${inp(bp + '.t5.factor', b.t5.factor, '25', '40px')} に希釈　作る量 ${inp(bp + '.t5.make', b.t5.make, '空欄＝自動（必要な量）', '150px')} uL
+      <span class="muted">空欄なら、Master mix に必要な量（T5 の1倍量×倍量）を作ります。</span></div>`;
 }
 function renderTable(b, bp, ctx) {
   let h = `<table class="grid${b.full ? ' full' : ''}">`;
@@ -1287,7 +1349,7 @@ function layoutOf(doc) {
   const P = [];
   const hasAll = new Set(Array.isArray(doc.layout) ? doc.layout.filter(it => it.part === 'all').map(it => it.id) : []);
   // 以前に横並び・幅を決めたブロックは、まとめたまま（all）で扱う
-  const partsFor = b => !BLOCK_PARTS[b.type] || hasAll.has(b.id) || (!Array.isArray(doc.layout) && (b.beside || +b.w > 0)) ? ['all'] : partsOfBlock(b);
+  const partsFor = b => (!BLOCK_PARTS[b.type] || hasAll.has(b.id) || (!Array.isArray(doc.layout) && (b.beside || +b.w > 0)) || (b.type === 'gibson' && Array.isArray(b.sets) && b.sets.length > 1)) ? ['all'] : partsOfBlock(b);
   (doc.blocks || []).forEach(b => {
     if (b.print === false) return;
     partsFor(b).forEach((part, j) => P.push({ id: b.id, part, type: b.type, beside: j === 0 ? !!b.beside : (PART_BESIDE[b.type] || []).includes(part) || isExtraGelImgPart(part), w: j === 0 && +b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? +b.w : undefined }));
@@ -1477,7 +1539,7 @@ function newBlock(type) {
     case 'pcr': return { type, label: 'PCR', steps: [{ t: '98℃', d: '30sec' }, { t: '98℃', d: '10sec' }, { t: '[[アニール温度]]℃', d: '5sec' }, { t: '72℃', d: '[[伸長時間]]' }, { t: '4℃', d: '∞' }], cyc_from: 1, cyc_to: 3, cyc_text: '×[[サイクル数=30]]サイクル' };
     case 'image': return { type, src: '', width: 100 };
     case 'pagebreak': return { type };
-    case 'gibson': return { type, label: 'Gibson assembly', note: '', vec_mass: '50', ratio: '1', max: '5', mult: '1', water: 'stMilliQ', control: true, mm_show: true, mm: DEFAULT_GIB_MM(), frags: [{ name: '', bp: '', conc: '' }, { name: '', bp: '', conc: '', ratio: '' }] };
+    case 'gibson': return { type, label: 'Gibson assembly', note: '', mult: '1', water: 'stMilliQ', mm_show: true, mm: DEFAULT_GIB_MM(), t5: { show: true }, sets: [gibNewSet()] };
     case 'mastermix': return mmNewBlock();
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };
@@ -2699,8 +2761,10 @@ function figAction(doc, t) {
     case 'gel-add': (b.gel = b.gel || clone(DEFAULT_GEL_RECIPE)).push({ name: '', amt: '', unit: '', ref: '' }); return true;
     case 'gel-del': b.gel.splice(+t.dataset.k, 1); return true;
     case 'gel-reset': b.gel = clone(DEFAULT_GEL_RECIPE); return true;
-    case 'gib-add': (b.frags = b.frags || []).push({ name: '', bp: '', conc: '', ratio: '' }); return true;
-    case 'gib-del': b.frags.splice(+t.dataset.k, 1); return true;
+    case 'gib-add': ensureGibson(b); b.sets[+t.dataset.si].frags.push({ name: '', bp: '', conc: '', ratio: '' }); return true;
+    case 'gib-del': ensureGibson(b); b.sets[+t.dataset.si].frags.splice(+t.dataset.k, 1); return true;
+    case 'set-add': ensureGibson(b); b.sets.push(gibNewSet()); return true;
+    case 'set-del': ensureGibson(b); if (b.sets.length > 1) b.sets.splice(+t.dataset.si, 1); return true;
     case 'gmm-add': (b.mm = b.mm || DEFAULT_GIB_MM()).rows.push({ name: '', kind: 'calc', per1: '', unit: 'uL', note: '' }); return true;
     case 'gmm-del': b.mm.rows.splice(+t.dataset.k, 1); return true;
     case 'gmm-reset': b.mm = DEFAULT_GIB_MM(); return true;

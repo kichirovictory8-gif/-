@@ -994,3 +994,11 @@ html[data-theme="night"] .mm-dil.ed table.mm-dil-t tr.hr td { background: var(--
 .mm-dil-in input::placeholder { color: #9a96a3; font-weight: 400; }
 .mm-concf.mm-rxn b { display: inline-flex; align-items: center; height: 36px; padding: 0 10px; border: 1.5px dashed var(--line); border-radius: 10px; background: #faf9fd; color: #4a3d6b; }
 html[data-theme="night"] .mm-concf.mm-rxn b { background: var(--surf2); color: var(--ink); }
+/* Gibson：複数の表・T5 exo の希釈 */
+.sheet .gib-set { margin-bottom: 1mm; }
+.sheet .gib-seth { font-weight: bold; margin: 0.5mm 0 0 1em; }
+.sheet .gib-t5 { margin: 1mm 0 0; }
+.sheet .gib-t5 > div:first-child { margin-left: 1em; }
+.sheet .gib-note { font-size: 0.82em; color: #333; margin: 0 0 0 1em; }
+.ed-hr { border: none; border-top: 1px dashed #c3ccd6; margin: 10px 0; }
+.gib-set-ed { margin-bottom: 4px; }

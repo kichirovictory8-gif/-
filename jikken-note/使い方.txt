@@ -138,8 +138,11 @@
 　 　〈断片（サンプル）〉＝vector＋insert＋stMilliQ、〈断片（Control）〉＝vector＋stMilliQ を、それぞれ
 　 　合計 5uL で表示（2つは横に並ぶ）。5uL を超えると「↓ vector と insert をそれぞれ減圧乾燥 ↓」と
 　 　〈減圧乾燥後〉の表が出る。乾燥後のそれぞれの量を入れると、stMilliQ で合計 5uL になる量を計算する。
+　 　vector/insert の表は「＋ 反応（表）を追加」で複数作れる（表ごとに名前・vector質量・比率・Control）。
 　 　【Master mix】（1倍量 15uL：stMilliQ 残り・5×ISO 4.0uL・dNTPs 1.6uL・T5 exo 0.20uL・
-　 　Prime Star 0.20uL）も表示。倍量を入れると量を計算する。
+　 　Prime Star 0.20uL）は、表が何個あってもまとめ作りで1つ。倍量を入れると量を計算する。
+　 　Master mix の下に T5 exo の希釈（1×ISO で 1/25）を表示。Master mix に必要な量（T5の1倍量×倍量）
+　 　が足りるように、原液と 1×ISO の量を自動計算（作る量は自分でも入力できる）。
 
 ■ 今までの Word・PDF・画像（スクリーンショット）からプロトコルを作る
 1. 「プロトコルの管理」→「ファイルを選ぶ」。または、ファイルを画面のどこかに

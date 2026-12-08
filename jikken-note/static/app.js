@@ -1198,7 +1198,16 @@ function renderGibson(b, bp, ctx) {
       return `<div class="gib-mix"${part ? ` data-part="${part}"` : ''}><div>〈${title}〉</div><table class="mat-t">${tr}</table>${warn}${dry}</div>`;
     };
     const one = !multi;
-    const mixes = `<div class="gib-mixes part-row">${mix('断片（サンプル）', g.rows, 's', one ? 'mix_s' : '')}${set.control !== false ? mix('断片（Control）', g.rows.slice(0, 1), 'c', one ? 'mix_c' : '') : ''}</div>`;
+    const sampleMix = mix('断片（サンプル）', g.rows, 's', one ? 'mix_s' : '');
+    let ctrls = '';
+    if (set.control !== false) {
+      const hasInsert = g.rows.length > 1;
+      const cv = mix(hasInsert ? '断片（Control：vector）' : '断片（Control）', [g.rows[0]], 'c', '');
+      const ci = hasInsert ? mix('断片（Control：insert）', g.rows.slice(1), 'ci', '') : '';
+      // vector だけ・insert だけの Control を横に並べる（入らなければ次の行へ）
+      ctrls = `<div class="gib-ctrls"${one ? ' data-part="mix_c"' : ''}>${cv}${ci}</div>`;
+    }
+    const mixes = `<div class="gib-mixes part-row">${sampleMix}${ctrls}</div>`;
     return `<div class="gib-set">${setHead}${table}${mixes}</div>`;
   };
   const sets = b.sets.map(renderSet).join(multi ? '<div class="gap"></div>' : '');

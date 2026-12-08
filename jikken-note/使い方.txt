@@ -135,7 +135,8 @@
 　 Gibson：vector と insert の長さ(bp)・濃度(ng/uL)を入れると、分子量（長さ×660）・モル・
 　 　必要量(uL、小数第2位まで)を計算する。vector は 50ng 固定、insert は vector と同じモル（比率で変更可）。
 　 　insert は「＋ insert を追加」で増やせる。
-　 　〈断片（サンプル）〉＝vector＋insert＋stMilliQ、〈断片（Control）〉＝vector＋stMilliQ を、それぞれ
+　 　〈断片（サンプル）〉＝vector＋insert＋stMilliQ、〈断片（Control）〉は vector＋stMilliQ と
+　 　insert＋stMilliQ の2つ（横並び）を、それぞれ
 　 　合計 5uL で表示（2つは横に並ぶ）。5uL を超えると「↓ vector と insert をそれぞれ減圧乾燥 ↓」と
 　 　〈減圧乾燥後〉の表が出る。乾燥後のそれぞれの量を入れると、stMilliQ で合計 5uL になる量を計算する。
 　 　vector/insert の表は「＋ 反応（表）を追加」で複数作れる（表ごとに名前・vector質量・比率・Control）。

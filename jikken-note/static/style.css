@@ -373,9 +373,9 @@ select.small-sel { padding: 2px 4px; font-size: 13px; }
 .mk-sticky { position: sticky; top: var(--stick-top, 46px); z-index: 6; background: #fff; margin: -16px -16px 8px; padding: 10px 16px 2px; border-bottom: 1px solid #e3e7eb; border-radius: 8px 8px 0 0; }
 .mk-sticky .mk { margin-bottom: 6px; }
 .layout-note { font-size: 12px; background: #eef5ff; border: 1px solid #c9dcf3; border-radius: 6px; padding: 6px 10px; margin-bottom: 8px; }
-.sheet .gib-mixes { flex-wrap: nowrap; }
-.sheet .gib-mixes > .gib-mix { flex: 1 1 0; min-width: 0; }
 .sheet .gib-mix table.mat-t td.nm { white-space: normal; }
+/* サンプルと、2つの Control のまとまりを横に並べる。入らなければ Control のまとまりが次の行へ */
+.sheet .gib-ctrls { display: flex; gap: 8mm; align-items: flex-start; }
 /* 操作手順をブロックをまたいでつなぐ矢印 */
 .sheet .flow-arrow.noh { bottom: 0; }
 .sheet .flow-arrow.noh .fa-line { bottom: 0; }

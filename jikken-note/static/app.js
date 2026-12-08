@@ -3225,7 +3225,7 @@ async function viewNotes() {
 //   ・少し縮めればページ数が減るときは 85% まで縮める
 //   ・1ページより大きいまとまり（大きな画像など）は1ページに収まるよう縮める
 // ============================================================
-const PAGE = { w: 170, h: 269.5, padX: 3, padY: 2.5, minScale: 0.85, safety: 1.5 };   // mm
+const PAGE = { w: 170, h: 269.5, padX: 3, padY: 2.5, minScale: 0.8, safety: 1.5 };   // mm
 function mmToPx(mm) {
   const d = document.createElement('div');
   d.style.cssText = `position:absolute;visibility:hidden;height:${mm}mm;width:1px`;
@@ -3288,7 +3288,8 @@ async function measureAt(units, s) {
 // 決められた高さ cap（px）でページに詰める（hs: それぞれの高さ）
 //   見出し（glue）は、次のまとまりと必ず同じページに置く（見出しだけのページを作らない）
 //   1ページより大きいまとまりは、そのページの残りに収まるよう、組み立てるときに縮める
-function packPages(units, hs, cap) {
+function packPages(units, hs, cap, tol) {
+  tol = tol || 0;   // わずかなはみ出し（tol px まで）は同じページに許す。空白が無駄に増えるのを防ぐ
   const pages = [[]];
   let h = 0, i = 0;
   while (i < units.length) {
@@ -3296,22 +3297,27 @@ function packPages(units, hs, cap) {
     if (u.gap && !pages[pages.length - 1].length) { i++; continue; }   // ページの先頭の空行は捨てる
     let j = i;
     while (units[j].glue && j + 1 < units.length) j++;                  // 見出し ＋ 次のまとまり を1組に
+    const giant = (j === i) && hs[i] > cap;                             // 1ページより大きい単体ブロック
     let need = 0;
     for (let k = i; k <= j; k++) need += Math.min(hs[k], cap);
-    need = Math.min(need, cap);                                          // 1ページより大きい組は、新しいページで縮めて入れる
-    if (h > 0 && h + need > cap) { pages.push([]); h = 0; if (u.gap) { i = j + 1; continue; } }
+    need = Math.min(need, cap);
+    if (h > 0 && h + need > cap + tol) { pages.push([]); h = 0; if (u.gap) { i = j + 1; continue; } }
     for (let k = i; k <= j; k++) pages[pages.length - 1].push(k);
     h += need;
+    if (giant) { pages.push([]); h = 0; }                               // 大きいブロックは1ページを独り占め（次は新しいページ）
     i = j + 1;
   }
   if (!pages[pages.length - 1].length && pages.length > 1) pages.pop();
   return pages;
 }
 async function paginateHtml(doc, opts) {
+  try { if (document.fonts && document.fonts.ready) await document.fonts.ready; } catch (e) { /* 無視 */ }
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));   // レイアウトが落ち着いてから測る
   const tmp = document.createElement('div');
   tmp.innerHTML = renderDoc(doc, opts);
   const units = collectUnits(tmp.firstElementChild);
   const cap = mmToPx(PAGE.h - PAGE.padY * 2 - PAGE.safety);
+  const tol = mmToPx(1.5);   // 1.5mm 以内のはみ出しは詰める（本来の余白に収まる範囲）
   // 「改ページ」ごとの区切りに分け、それぞれで「縮めるとページが減るか」を調べる
   const segs = [[]];
   for (const u of units) { if (u.brk) segs.push([]); else segs[segs.length - 1].push(u); }
@@ -3319,16 +3325,16 @@ async function paginateHtml(doc, opts) {
   for (const seg of segs) {
     if (!seg.length) continue;
     const hs1 = await measureAt(seg, 1);
-    let best = { s: 1, hs: hs1, pages: packPages(seg, hs1, cap) };
-    if (best.pages.length > 1) {
-      // 縮めてページが減るなら、減らせる中でいちばん大きい倍率を選ぶ
+    let best = { s: 1, hs: hs1, pages: packPages(seg, hs1, cap, tol) };
+    if (opts.fit === 'pages' && best.pages.length > 1) {
+      // ページ数優先のときだけ：少し縮めてページが減るなら縮める
       const hsMin = await measureAt(seg, PAGE.minScale);
-      const target = packPages(seg, hsMin, cap).length;
+      const target = packPages(seg, hsMin, cap, tol).length;
       if (target < best.pages.length) {
         for (let k = 99; k >= PAGE.minScale * 100; k--) {
           const sc = k / 100;
           const hs = sc === PAGE.minScale ? hsMin : await measureAt(seg, sc);
-          const pg = packPages(seg, hs, cap);
+          const pg = packPages(seg, hs, cap, tol);
           if (pg.length === target) { best = { s: sc, hs, pages: pg }; break; }
         }
       }
@@ -3950,6 +3956,7 @@ async function viewPrint(id) {
   const rec = r.data;
   $app.innerHTML = `<div class="toolbar no-print"><div class="row"><h2 style="margin:0">印刷プレビュー</h2><span class="muted">${esc(rec.protocol_name)}　記録 No.${id}</span><span class="spacer"></span>
       <span class="colorsel">色 <label><input type="radio" name="pcolor" value="color" ${rec.opts.mono ? '' : 'checked'}> カラー</label><label><input type="radio" name="pcolor" value="mono" ${rec.opts.mono ? 'checked' : ''}> 白黒向け</label></span>
+      <span class="colorsel">詰め方 <label title="文字の大きさはそのまま（ページが増えることがあります）"><input type="radio" name="pfit" value="size" ${rec.opts.fit === 'pages' ? '' : 'checked'}> 文字優先</label><label title="少し縮めてページ数を減らします"><input type="radio" name="pfit" value="pages" ${rec.opts.fit === 'pages' ? 'checked' : ''}> ページ優先</label></span>
       <button id="undo" disabled>元に戻す</button> <button id="unrow" title="ドラッグで変えた並び・横並び・幅をすべて元に戻す">並べ方をリセット</button>
       <a class="btn" href="#/record/${id}">← 入力に戻る</a> <button class="primary big" id="pr">印刷する</button></div>
       <div class="muted" style="margin-top:6px">ブロックをドラッグすると動かせます：ほかのブロックの<b>右側の空き</b>に落とすと横に並び（幅が入るときだけ）、<b>上半分・下半分</b>に落とすとその上・下へ移ります。ブロックの<b>右端</b>をドラッグすると幅（画像は大きさ）を変えられます（右端をダブルクリックで元に戻す）。並べ方はこの記録に保存されます。<br>
@@ -3957,7 +3964,7 @@ async function viewPrint(id) {
     <div class="color-help no-print" id="colorhelp"></div>
     <div class="pages dragmode${rec.opts.mono ? ' mono' : ''}" id="pages"><div class="muted">ページを組み立て中…</div></div>`;
   const pagesEl = document.getElementById('pages');
-  const opts = () => ({ mode: 'print', date: rec.opts.date ? rec.exp_date : '', memo: rec.opts.memo, chem: rec.opts.chem !== false, cut: !!rec.opts.cut });
+  const opts = () => ({ mode: 'print', date: rec.opts.date ? rec.exp_date : '', memo: rec.opts.memo, chem: rec.opts.chem !== false, cut: !!rec.opts.cut, fit: rec.opts.fit === 'pages' ? 'pages' : 'size' });
   const undo = [];   // 動かす前の並び
   const undoBtn = document.getElementById('undo');
   const snap = () => clone({ blocks: rec.doc.blocks, layout: rec.doc.layout });
@@ -3986,6 +3993,12 @@ async function viewPrint(id) {
       : '<b>カラーで印刷するには</b>：印刷画面で <b>「カラー」を「カラー」</b> にしてください（見当たらないときは「詳細設定」を開く。「白黒」になっていると色が付きません）。プリンターによっては「プリンターのプロパティ（システムダイアログを使用して印刷）」の中で「カラー」を選びます。';
   };
   colorHelp();
+  document.querySelectorAll('input[name=pfit]').forEach(rb => rb.onchange = async () => {
+    if (!rb.checked) return;
+    rec.opts.fit = rb.value === 'pages' ? 'pages' : 'size';
+    const u = await putWithCheck('records/' + id, rec, r.updated); if (u) r.updated = u;
+    await draw();
+  });
   document.querySelectorAll('input[name=pcolor]').forEach(rb => rb.onchange = async () => {
     rec.opts.mono = rb.value === 'mono' && rb.checked;
     pagesEl.classList.toggle('mono', !!rec.opts.mono);

@@ -84,7 +84,21 @@ function countBlanks(doc) {
   }
   for (const b of blocks) if (b.type === 'gibson') {
     ensureGibson(b);
-    for (const s2 of b.sets) for (const f of s2.frags || []) for (const k of ['bp', 'conc']) if (f[k] === '' || f[k] == null) c++;
+    for (const s2 of b.sets) {
+      for (const f of s2.frags || []) for (const k of ['bp', 'conc']) if (f[k] === '' || f[k] == null) c++;
+      // 減圧乾燥が必要な断片は、乾燥後の量が手入力の可変欄。未入力なら数える
+      const g = gibCompute(s2, b);
+      const mixesDef = [['s', g.rows]];
+      if (s2.control !== false) { mixesDef.push(['c', [g.rows[0]]]); if (g.rows.length > 1) mixesDef.push(['ci', g.rows.slice(1)]); }
+      for (const [key, rows] of mixesDef) {
+        const ready = rows.every(r => !isNaN(r.vol));
+        const sumv = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
+        if (ready && sumv > g.max + 1e-9) {
+          const d = (s2.dry && s2.dry[key]) || [];
+          for (const r of rows) if (d[r.k] === '' || d[r.k] == null) c++;
+        }
+      }
+    }
     if (b.mm && b.mm_show !== false && (b.mm.n === '' || b.mm.n == null)) c++;
   }
   return c;

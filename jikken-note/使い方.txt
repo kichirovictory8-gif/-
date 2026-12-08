@@ -138,7 +138,7 @@
 　 　〈断片（サンプル）〉＝vector＋insert＋stMilliQ、〈断片（Control）〉は vector＋stMilliQ と
 　 　insert＋stMilliQ の2つ（横並び）を、それぞれ
 　 　合計 5uL で表示（2つは横に並ぶ）。5uL を超えると「↓ vector と insert をそれぞれ減圧乾燥 ↓」と
-　 　〈減圧乾燥後〉の表が出る。乾燥後のそれぞれの量を入れると、stMilliQ で合計 5uL になる量を計算する。
+　 　〈減圧乾燥後〉の表が出る。乾燥後のそれぞれの量を入れると、stMilliQ で合計 5uL になる量を計算する。　 　乾燥後の量は可変欄（黄色の欄。実際に乾燥してから手入力する）。未入力だと「未入力の可変欄」に数える。
 　 　vector/insert の表は「＋ 反応（表）を追加」で複数作れる（表ごとに名前・vector質量・比率・Control）。
 　 　【Master mix】（1倍量 15uL：stMilliQ 残り・5×ISO 4.0uL・dNTPs 1.6uL・T5 exo 0.20uL・
 　 　Prime Star 0.20uL）は、表が何個あってもまとめ作りで1つ。倍量を入れると量を計算する。

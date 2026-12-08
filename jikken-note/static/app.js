@@ -3525,9 +3525,10 @@ function folderGroups(ps) {
   if (other.length) groups.push({ name: '', items: other });
   return groups;
 }
+// ホームの「新しい記録を書く」：分類（培地・試薬・実験操作）の順はそのまま、各分類の中は50音順（よみがながあればそれで）
 function protocolOptions(ps) {
   return folderGroups(ps).filter(g => g.items.length)
-    .map(g => `<optgroup label="${esc(g.name || '未分類')}">${g.items.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
+    .map(g => `<optgroup label="${esc(g.name || '未分類')}">${g.items.slice().sort(PSORTS.name[1]).map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('')}</optgroup>`).join('');
 }
 function loadFolderOpen() { try { return JSON.parse(localStorage.getItem('jn_folders_closed') || '[]'); } catch (e) { return []; } }
 function saveFolderOpen(closed) { try { localStorage.setItem('jn_folders_closed', JSON.stringify(closed)); } catch (e) { /* 保存できなくても使える */ } }

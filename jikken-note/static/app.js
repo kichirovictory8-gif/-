@@ -1167,8 +1167,9 @@ function renderGibson(b, bp, ctx) {
       <td class="num">${calc(f3(r.pmol))}</td>
       <td class="num">${field(`${sp}.frags.${r.k}.conc`, r.f.conc, 'ng/uL', '4em')}</td>
       <td class="num need">${calc(f2(r.vol))}</td>${multCol ? `<td class="num need">${calc(f2(r.vol * mult))}</td>` : ''}</tr>`).join('');
+    const pt = si === 0 ? '' : si;
     const setHead = multi ? `<div class="gib-seth">〈${inlineFmt(set.label || ('反応' + (si + 1)), sub)}〉</div>` : '';
-    const table = `<table class="grid gib-t"${si === 0 && !multi ? ' data-part="table"' : ''}><tr class="hr"><td></td><td>断片名</td><td>長さ<br>(bp)</td><td>分子量<br>(g/mol)</td><td>質量<br>(ng)</td><td>モル<br>(pmol)</td><td>濃度<br>(ng/uL)</td><td>必要量<br>(uL)</td>${multCol ? `<td>×${esc(fmtNum(mult))}<br>(uL)</td>` : ''}</tr>${trs}</table>`;
+    const table = `<div class="gib-tablewrap" data-part="table${pt}">${setHead}<table class="grid gib-t"><tr class="hr"><td></td><td>断片名</td><td>長さ<br>(bp)</td><td>分子量<br>(g/mol)</td><td>質量<br>(ng)</td><td>モル<br>(pmol)</td><td>濃度<br>(ng/uL)</td><td>必要量<br>(uL)</td>${multCol ? `<td>×${esc(fmtNum(mult))}<br>(uL)</td>` : ''}</tr>${trs}</table></div>`;
     const mix = (title, rows, dryKey, part) => {
       const ready = rows.every(r => !isNaN(r.vol));
       const sumv = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
@@ -1213,18 +1214,17 @@ function renderGibson(b, bp, ctx) {
       }
       return `<div class="gib-mix"${part ? ` data-part="${part}"` : ''}><div>〈${title}〉</div><table class="mat-t">${tr}</table>${scNote}${warn}${dry}</div>`;
     };
-    const one = !multi;
-    const sampleMix = mix('断片（サンプル）', g.rows, 's', one ? 'mix_s' : '');
+    const sampleMix = mix('断片（サンプル）', g.rows, 's', 'mix_s' + pt);
     let ctrls = '';
     if (set.control !== false) {
       const hasInsert = g.rows.length > 1;
       const cv = mix(hasInsert ? '断片（Control：vector）' : '断片（Control）', [g.rows[0]], 'c', '');
       const ci = hasInsert ? mix('断片（Control：insert）', g.rows.slice(1), 'ci', '') : '';
       // vector だけ・insert だけの Control を横に並べる（入らなければ次の行へ）
-      ctrls = `<div class="gib-ctrls"${one ? ' data-part="mix_c"' : ''}>${cv}${ci}</div>`;
+      ctrls = `<div class="gib-ctrls" data-part="mix_c${pt}">${cv}${ci}</div>`;
     }
     const mixes = `<div class="gib-mixes part-row">${sampleMix}${ctrls}</div>`;
-    return `<div class="gib-set">${setHead}${table}${mixes}</div>`;
+    return `<div class="gib-set">${table}${mixes}</div>`;
   };
   const sets = b.sets.map(renderSet).join(multi ? '<div class="gap"></div>' : '');
   const head = `<div class="blk-h" data-part="h">【${inlineFmt(b.label || 'Gibson assembly', sub)}】<span class="extra">${b.note ? inlineFmt(b.note, sub) : ''}</span></div>`;
@@ -1352,11 +1352,19 @@ function blockInner(b, i, ctx, link = {}) {
 //   印刷プレビュー・印刷イメージでは、ブロックをさらに細かい「部品」に分けて動かせる（編集画面のブロックは変えない）
 //   doc.layout = [{ id: ブロックのid, part: 部品名, beside: 直前の右に並べる, w: 幅mm }]（動かしたときに作る）
 const BLOCK_PARTS = { gel: ['h', 'recipe', 'mix', 'img'], gibson: ['h', 'table', 'mix_s', 'mix_c', 'mm'], dilution: ['h', 'table'] };
-const PART_BESIDE = { gel: ['mix'], gibson: ['mix_c'] };   // 最初から横に並べておく部品
+const PART_BESIDE = { gel: ['mix'] };   // 最初から横に並べておく部品
+const isGibMixCPart = part => /^mix_c\d*$/.test(part);   // Gibson の Control（サンプルの右に並べる）
 // 泳動画像の2枚目以降の部品（img2, img3 …）。1枚ずつ動かせる。最初は前の画像の右に並べる
 const isGelImgPart = part => /^img\d*$/.test(part);
 const isExtraGelImgPart = part => /^img\d+$/.test(part);
 function partsOfBlock(b) {
+  if (b.type === 'gibson') {
+    if (!Array.isArray(b.sets)) return BLOCK_PARTS.gibson;   // 未移行の古いデータ
+    const ps = ['h'];
+    b.sets.forEach((_, i) => { const pt = i === 0 ? '' : i; ps.push('table' + pt, 'mix_s' + pt, 'mix_c' + pt); });
+    ps.push('mm');
+    return ps;
+  }
   if (b.type !== 'gel') return BLOCK_PARTS[b.type];
   return [...BLOCK_PARTS.gel, ...(Array.isArray(b.more) ? b.more : []).map((_, k) => 'img' + (k + 2))];
 }
@@ -1375,10 +1383,10 @@ function layoutOf(doc) {
   const P = [];
   const hasAll = new Set(Array.isArray(doc.layout) ? doc.layout.filter(it => it.part === 'all').map(it => it.id) : []);
   // 以前に横並び・幅を決めたブロックは、まとめたまま（all）で扱う
-  const partsFor = b => (!BLOCK_PARTS[b.type] || hasAll.has(b.id) || (!Array.isArray(doc.layout) && (b.beside || +b.w > 0)) || (b.type === 'gibson' && Array.isArray(b.sets) && b.sets.length > 1)) ? ['all'] : partsOfBlock(b);
+  const partsFor = b => (!BLOCK_PARTS[b.type] || hasAll.has(b.id) || (!Array.isArray(doc.layout) && (b.beside || +b.w > 0))) ? ['all'] : partsOfBlock(b);
   (doc.blocks || []).forEach(b => {
     if (b.print === false) return;
-    partsFor(b).forEach((part, j) => P.push({ id: b.id, part, type: b.type, beside: j === 0 ? !!b.beside : (PART_BESIDE[b.type] || []).includes(part) || isExtraGelImgPart(part), w: j === 0 && +b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? +b.w : undefined }));
+    partsFor(b).forEach((part, j) => P.push({ id: b.id, part, type: b.type, beside: j === 0 ? !!b.beside : (PART_BESIDE[b.type] || []).includes(part) || isExtraGelImgPart(part) || (b.type === 'gibson' && isGibMixCPart(part)), w: j === 0 && +b.w > 0 && b.type !== 'gel' && b.type !== 'image' ? +b.w : undefined }));
   });
   if (!Array.isArray(doc.layout)) return P;
   const key = it => it.id + ':' + it.part;
@@ -1389,7 +1397,7 @@ function layoutOf(doc) {
     if (L.some(it => key(it) === key(p))) return;
     let at = 0;
     for (let j = k - 1; j >= 0; j--) { const ix = L.findIndex(it => key(it) === key(P[j])); if (ix >= 0) { at = ix + 1; break; } }
-    L.splice(at, 0, { ...p, beside: isExtraGelImgPart(p.part) ? p.beside : false });   // 追加した泳動画像は前の画像の右へ
+    L.splice(at, 0, { ...p, beside: (isExtraGelImgPart(p.part) || (p.type === 'gibson' && isGibMixCPart(p.part))) ? p.beside : false });   // 追加した泳動画像・Control は前の右へ
   });
   if (L[0]) L[0].beside = false;
   return L;

@@ -1002,3 +1002,5 @@ html[data-theme="night"] .mm-concf.mm-rxn b { background: var(--surf2); color: v
 .sheet .gib-note { font-size: 0.82em; color: #333; margin: 0 0 0 1em; }
 .ed-hr { border: none; border-top: 1px dashed #c3ccd6; margin: 10px 0; }
 .gib-set-ed { margin-bottom: 4px; }
+.sheet .gib-mix table.mat-t td.amt.arr { padding: 0 1mm; text-align: center; }
+.sheet .gib-mix table.mat-t td.amt.sc { font-weight: bold; }

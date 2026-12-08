@@ -1174,9 +1174,25 @@ function renderGibson(b, bp, ctx) {
       const sumv = rows.reduce((a, r) => a + (isNaN(r.vol) ? 0 : r.vol), 0);
       const over = ready && sumv > g.max + 1e-9;
       const nm = r => `${r.k === 0 ? 'vector' : 'insert'}${r.f.name ? `（${inlineFmt(r.f.name, sub)}）` : ''}`;
-      const tr = rows.map(r => `<tr><td class="nm">・${nm(r)}</td><td>：</td><td class="amt">${calc(f2(r.vol))}uL</td></tr>`).join('')
-        + `<tr><td class="nm">・${water}</td><td>：</td><td class="amt">${ready && !over ? calc(f2(g.max - sumv)) : calc('')}uL</td></tr>`
-        + `<tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${esc(fmtNum(g.max))}uL</td></tr>`;
+      // ピペットで取れる最小量（既定 0.2uL）より少ない量があれば、×N 倍で作って、そこから g.max uL を使う
+      const waterAmt = g.max - sumv;
+      const pmin = num(b.pmin) || 0.2;
+      const amounts = (ready && !over) ? rows.map(r => r.vol).concat([waterAmt]).filter(a => !isNaN(a) && a > 1e-9) : [];
+      const mn = amounts.length ? Math.min(...amounts) : Infinity;
+      const N = (isFinite(mn) && mn < pmin - 1e-9) ? Math.max(2, Math.ceil(pmin / mn - 1e-9)) : 1;
+      const sc = N > 1;
+      const amtTd = v => sc
+        ? `<td class="amt">${calc(f2(v))}uL</td><td class="amt arr">→</td><td class="amt sc">${calc(f2(v * N))}uL</td>`
+        : `<td class="amt">${calc(f2(v))}uL</td>`;
+      const blankTd = sc ? `<td class="amt">${calc('')}uL</td><td class="amt arr"></td><td class="amt sc"></td>` : `<td class="amt">${calc('')}uL</td>`;
+      const totTd = sc
+        ? `<td class="amt">${esc(fmtNum(g.max))}uL</td><td class="amt arr">→</td><td class="amt sc">${esc(fmtNum(g.max * N))}uL</td>`
+        : `<td class="amt">${esc(fmtNum(g.max))}uL</td>`;
+      const tr = (sc ? `<tr class="mh"><td></td><td></td><td class="amt">1本分</td><td></td><td class="amt sc">×${N} 作る</td></tr>` : '')
+        + rows.map(r => `<tr><td class="nm">・${nm(r)}</td><td>：</td>${(ready && !over) ? amtTd(r.vol) : blankTd}</tr>`).join('')
+        + `<tr><td class="nm">・${water}</td><td>：</td>${ready && !over ? amtTd(waterAmt) : blankTd}</tr>`
+        + `<tr class="total"><td class="nm">　Total</td><td>：</td>${totTd}</tr>`;
+      const scNote = sc ? `<div class="gib-note">0.2uL 未満の少ない量があるので、×${N} で作って（→ の量）、${esc(fmtNum(g.max))}uL を使う（残りは余り）。</div>` : '';
       const warn = over ? `<div class="gib-msg red">断片の合計が ${f2(sumv)} uL で ${esc(fmtNum(g.max))} uL を超えるため、減圧乾燥で濃縮します。</div>` : '';
       let dry = '';
       if (over) {
@@ -1195,7 +1211,7 @@ function renderGibson(b, bp, ctx) {
             <tr class="total"><td class="nm">　Total</td><td>：</td><td class="amt">${esc(fmtNum(g.max))}uL</td></tr></table>
           ${bad ? `<div class="gib-msg red">乾燥後の合計が ${f2(dsum)} uL で ${esc(fmtNum(g.max))} uL を超えています。もう少し乾燥させてください。</div>` : ''}`;
       }
-      return `<div class="gib-mix"${part ? ` data-part="${part}"` : ''}><div>〈${title}〉</div><table class="mat-t">${tr}</table>${warn}${dry}</div>`;
+      return `<div class="gib-mix"${part ? ` data-part="${part}"` : ''}><div>〈${title}〉</div><table class="mat-t">${tr}</table>${scNote}${warn}${dry}</div>`;
     };
     const one = !multi;
     const sampleMix = mix('断片（サンプル）', g.rows, 's', one ? 'mix_s' : '');
@@ -1245,7 +1261,8 @@ function gibEdHtml(b, bp) {
   };
   return `<div class="row">見出し ${inp(bp + '.label', b.label, 'Gibson assembly', '150px')} 続けて ${inp(bp + '.note', b.note, '（任意）', '160px')}
     倍量 × ${inp(bp + '.mult', b.mult, '1', '40px')}
-    合わせる液 ${inp(bp + '.water', b.water, 'stMilliQ', '90px')}</div>
+    合わせる液 ${inp(bp + '.water', b.water, 'stMilliQ', '90px')}
+    ピペットの最小量 ${inp(bp + '.pmin', b.pmin, '0.2', '44px')} uL（これ未満の量があれば ×N で作る）</div>
     ${b.sets.map(setEd).join('<hr class="ed-hr">')}
     <button type="button" class="small" data-fig="set-add" data-path="${bp}">＋ 反応（表）を追加</button>
     <div class="muted">長さ・濃度・断片名を空欄にしておくと、記録の入力画面で毎回入力する黄色の欄になります。分子量は 長さ × 660 で計算します。表を複数作っても、Master mix と T5 exo はまとめて1つです。</div>
@@ -1548,7 +1565,7 @@ function newBlock(type) {
     case 'pcr': return { type, label: 'PCR', steps: [{ t: '98℃', d: '30sec' }, { t: '98℃', d: '10sec' }, { t: '[[アニール温度]]℃', d: '5sec' }, { t: '72℃', d: '[[伸長時間]]' }, { t: '4℃', d: '∞' }], cyc_from: 1, cyc_to: 3, cyc_text: '×[[サイクル数=30]]サイクル' };
     case 'image': return { type, src: '', width: 100 };
     case 'pagebreak': return { type };
-    case 'gibson': return { type, label: 'Gibson assembly', note: '', mult: '1', water: 'stMilliQ', mm_show: true, mm: DEFAULT_GIB_MM(), t5: { show: true }, sets: [gibNewSet()] };
+    case 'gibson': return { type, label: 'Gibson assembly', note: '', mult: '1', water: 'stMilliQ', pmin: '0.2', mm_show: true, mm: DEFAULT_GIB_MM(), t5: { show: true }, sets: [gibNewSet()] };
     case 'mastermix': return mmNewBlock();
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };

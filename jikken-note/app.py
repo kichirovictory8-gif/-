@@ -213,6 +213,15 @@ def init_db():
             value TEXT NOT NULL,
             updated TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            author TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            reply TEXT NOT NULL DEFAULT '',
+            done INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        );
         """
     )
     seed_protocols = []
@@ -497,6 +506,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not r:
                     return self.send_json({"error": "見つかりません（削除された可能性があります）"}, 404)
                 return self.send_json({"id": r["id"], "updated": r["updated"], "data": json.loads(r["data"])})
+            if p[1] == "feedback":
+                # 他の人からのツールへのご要望ボード
+                if len(p) == 3 and p[2] == "count":
+                    n = con.execute("SELECT COUNT(*) FROM feedback WHERE done=0").fetchone()[0]
+                    return self.send_json({"open": n})
+                rows = con.execute("SELECT * FROM feedback ORDER BY done, id DESC").fetchall()
+                return self.send_json([{"id": r["id"], "author": r["author"], "body": r["body"],
+                                        "reply": r["reply"], "done": bool(r["done"]),
+                                        "created": r["created"], "updated": r["updated"]} for r in rows])
             if p[1] == "tags":
                 # 注意点・プロトコルで使われているタグと件数
                 cnt = {}
@@ -567,6 +585,27 @@ class Handler(BaseHTTPRequestHandler):
                             (p[2], json.dumps(body.get("value"), ensure_ascii=False), now()))
                 con.commit()
                 return self.send_json({"ok": True})
+            if p[1] == "feedback":
+                if len(p) == 2:
+                    author = str(body.get("author") or "").strip()[:40]
+                    text = str(body.get("body") or "").strip()
+                    if not text:
+                        return self.send_json({"error": "内容が空です"}, 400)
+                    cur = con.execute(
+                        "INSERT INTO feedback(author, body, reply, done, created, updated) VALUES (?,?,?,?,?,?)",
+                        (author, text, "", 0, now(), now()))
+                    con.commit()
+                    return self.send_json({"id": cur.lastrowid})
+                if len(p) == 4 and p[3] == "done":
+                    con.execute("UPDATE feedback SET done=?, updated=? WHERE id=?",
+                                (1 if body.get("done") else 0, now(), int(p[2])))
+                    con.commit()
+                    return self.send_json({"ok": True})
+                if len(p) == 4 and p[3] == "reply":
+                    con.execute("UPDATE feedback SET reply=?, updated=? WHERE id=?",
+                                (str(body.get("reply") or "").strip(), now(), int(p[2])))
+                    con.commit()
+                    return self.send_json({"ok": True})
             if p[1:] == ["ocr"]:
                 # 画像（スクリーンショット）の文字を読む。Windows の文字認識が使えなければ、ブラウザ側で読む
                 res = windows_ocr(base64.b64decode(body.get("data", "")))
@@ -685,7 +724,7 @@ class Handler(BaseHTTPRequestHandler):
         u, p = self.parts()
         try:
             con = connect()
-            table = {"protocols": "protocols", "records": "records", "notes": "notes"}[p[1]]
+            table = {"protocols": "protocols", "records": "records", "notes": "notes", "feedback": "feedback"}[p[1]]
             con.execute(f"DELETE FROM {table} WHERE id=?", (int(p[2]),))
             con.commit()
             self.send_json({"ok": True})

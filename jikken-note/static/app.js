@@ -3257,6 +3257,85 @@ async function viewNotes() {
 
 
 // ============================================================
+// ご要望ボード（他の人がツールへの要望を書き、管理者が反映したらチェック）
+// ============================================================
+function fbItemHtml(f) {
+  const body = esc(f.body).replace(/\n/g, '<br>');
+  const when = esc((f.created || '').slice(0, 16));
+  const who = f.author ? esc(f.author) : '名前なし';
+  return `<div class="card fb-item${f.done ? ' done' : ''}">
+    <label class="fb-check"><input type="checkbox" data-fbdone="${f.id}" ${f.done ? 'checked' : ''}> 対応済み</label>
+    <div class="fb-body">${body}</div>
+    <div class="fb-meta muted">${who} ・ ${when}</div>
+    <div class="fb-reply"><label class="muted">返信・メモ（みんなに見えます）</label>
+      <textarea data-fbreply="${f.id}" rows="2" placeholder="例：次の更新で対応します／〇〇の理由で難しいです">${esc(f.reply || '')}</textarea></div>
+    <button class="fb-del" data-fbdel="${f.id}" title="このご要望を削除">×</button>
+  </div>`;
+}
+async function viewFeedback() {
+  $app.onclick = null;
+  const list = await api.get('feedback');
+  await refreshFbBadge();
+  const open = list.filter(f => !f.done);
+  const done = list.filter(f => f.done);
+  let savedName = '';
+  try { savedName = localStorage.getItem('jn_fb_name') || ''; } catch (e) { /* 覚えられなくても使える */ }
+  $app.innerHTML = `<div class="row"><h2>ご要望・気づいたこと</h2></div>
+    <div class="card fb-intro muted">このツールへの「こうしてほしい」「ここが使いにくい」を自由に書いてください。<br>
+      管理している人が見て、反映したら「対応済み」に印を付けます。</div>
+    <div class="card fb-form">
+      <div class="row"><label style="min-width:4em">お名前</label>
+        <input type="text" id="fbname" value="${esc(savedName)}" placeholder="（任意）だれの要望か分かるように" style="flex:1;max-width:240px;font-size:15px;padding:8px"></div>
+      <textarea id="fbbody" rows="3" placeholder="例：Gibsonの表をもう1つ増やせるように／文字をもう少し大きく…（Ctrl+Enter でも送信）" style="width:100%;box-sizing:border-box;font-size:15px;padding:8px;margin-top:6px"></textarea>
+      <div class="row" style="margin-top:6px"><span class="spacer"></span><button class="primary" id="fbsend">送信する</button></div>
+    </div>
+    <h3 class="fb-h">未対応 <span class="muted">(${open.length})</span></h3>
+    <div id="fbopen">${open.length ? open.map(fbItemHtml).join('') : '<div class="card muted">未対応のご要望はありません。</div>'}</div>
+    ${done.length ? `<h3 class="fb-h fb-h-done">対応済み <span class="muted">(${done.length})</span></h3>
+      <div id="fbdone">${done.map(fbItemHtml).join('')}</div>` : ''}`;
+  const send = async () => {
+    const body = document.getElementById('fbbody').value.trim();
+    const author = document.getElementById('fbname').value.trim();
+    if (!body) { toast('内容を入力してください'); return; }
+    try { localStorage.setItem('jn_fb_name', author); } catch (e) { /* 無視 */ }
+    await api.send('POST', 'feedback', { author, body });
+    toast('送信しました。ありがとうございます！');
+    viewFeedback();
+  };
+  document.getElementById('fbsend').onclick = send;
+  document.getElementById('fbbody').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); } });
+  $app.onclick = async e => {
+    const t = e.target.closest('[data-fbdone],[data-fbdel]');
+    if (!t) return;
+    if (t.dataset.fbdone !== undefined) {
+      await api.send('POST', `feedback/${t.dataset.fbdone}/done`, { done: t.checked });
+      await refreshFbBadge();
+      viewFeedback();
+    } else if (t.dataset.fbdel !== undefined) {
+      if (confirm('このご要望を削除しますか？（元に戻せません）')) {
+        await api.send('DELETE', 'feedback/' + t.dataset.fbdel);
+        await refreshFbBadge();
+        viewFeedback();
+      }
+    }
+  };
+  // 返信・メモは入力が終わったら（フォーカスが外れたら）保存
+  $app.querySelectorAll('[data-fbreply]').forEach(ta => {
+    ta.onchange = async () => {
+      await api.send('POST', `feedback/${ta.dataset.fbreply}/reply`, { reply: ta.value });
+      toast('返信を保存しました');
+    };
+  });
+  const sig = JSON.stringify(list.map(f => [f.id, f.done, f.updated]));
+  pollFn = sameView(async () => {
+    const a = document.activeElement;
+    if (a && a.closest && a.closest('.fb-form, [data-fbreply]')) return;   // 入力中は描き直さない
+    const l2 = await quietGet('feedback');
+    if (JSON.stringify(l2.map(f => [f.id, f.done, f.updated])) !== sig) await rerenderKeepScroll(viewFeedback);
+  });
+}
+
+// ============================================================
 // 印刷のページ分け（ツールが切れ目を計算して、1ページずつ組み立てる）
 //   ・「改ページ」ブロックでは必ず次のページへ
 //   ・それ以外は、まとまり（項目＋補足＋矢印、段落、表、画像、図）の途中では切らない
@@ -3407,6 +3486,7 @@ const routes = [
   [/^#\/print\/(\d+)$/, viewPrint],
   [/^#\/help$/, viewHelp],
   [/^#\/notes$/, viewNotes],
+  [/^#\/feedback$/, viewFeedback],
 ];
 let currentHash = location.hash;
 // 開いている画面を8秒ごとに確認し、他の人の保存やツールの更新を反映する
@@ -3442,10 +3522,23 @@ setInterval(async () => {
       showBanner('ver', 'ツールが新しくなりました。最新の画面にするには再読み込みしてください。', '再読み込み', () => { if (leaveOk()) location.reload(); });
     }
     if (!appVersion) appVersion = info.version;
+    await refreshFbBadge();
     if (pollFn) await pollFn();
   } catch (e) { /* つながらない間は何もしない */ }
 }, 8000);
 quietGet('info').then(i => { appVersion = i.version; }).catch(() => {});
+// 「ご要望」の未対応件数を上のメニューに赤いバッジで出す
+async function refreshFbBadge() {
+  const b = document.getElementById('fbbadge');
+  if (!b) return;
+  try {
+    const c = await quietGet('feedback/count');
+    const n = c && c.open || 0;
+    b.textContent = n > 99 ? '99+' : String(n);
+    b.hidden = !n;
+  } catch (e) { /* つながらない間はそのまま */ }
+}
+refreshFbBadge();
 // 画面の文字の大きさ（PCごとに覚える。印刷には影響しない）
 function setZoom(z) {
   document.documentElement.style.setProperty('--z', z);

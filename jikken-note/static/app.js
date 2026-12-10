@@ -2528,7 +2528,7 @@ function rotatedNames(items, ctx, maxW, angle = 45) {
 }
 function renderTubes(b, bp, ctx) {
   const n = b.tubes.length;
-  const cw = Math.min(15, 164 / n);   // 1本の幅(mm)
+  const cw = Math.min(12, 164 / n);   // 1本の幅(mm)（図全体の大きさ。本数が少ないときはこの上限で決まる）
   const maxW = Math.max(0, ...b.tubes.map(t => textWidthEm(t.name)));
   const uid = 'tb' + Math.random().toString(36).slice(2, 8);
   const ang = nameAngle(b.name_rot || 'auto', maxW, cw, 3.53);

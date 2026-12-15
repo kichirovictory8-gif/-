@@ -1033,3 +1033,20 @@ html[data-theme="night"] .mm-concf.mm-rxn b { background: var(--surf2); color: v
 .fb-reply textarea { width: 100%; box-sizing: border-box; font: inherit; font-size: 14px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 8px; background: #fffef3; }
 .fb-del { position: absolute; top: 12px; right: 12px; border: 1px solid var(--line); background: #fff; color: #b00020; width: 28px; height: 28px; border-radius: 8px; font-size: 16px; line-height: 1; cursor: pointer; }
 .fb-del:hover { background: #ffecec; }
+
+/* ===== 泳動画像の「切り抜き・移動・ズーム」調整プレビュー ===== */
+.gel-crop { max-width: 560px; margin: 8px 0 2px; user-select: none; }
+.gel-crop .g-img.cropedit { position: relative; overflow: hidden; background: #111; width: 100%; }
+.gel-crop .g-img.cropedit img { position: absolute; max-width: none; }
+.crop-rect { position: absolute; border: 2px solid #fff; box-shadow: 0 0 0 9999px rgba(0, 0, 0, .5); cursor: move; touch-action: none; box-sizing: border-box; }
+.crop-rect .ch { position: absolute; width: 14px; height: 14px; background: #fff; border: 1.5px solid #1f5fa8; border-radius: 2px; box-sizing: border-box; touch-action: none; z-index: 2; }
+.crop-rect .ch-nw { left: -8px; top: -8px; cursor: nwse-resize; }
+.crop-rect .ch-ne { right: -8px; top: -8px; cursor: nesw-resize; }
+.crop-rect .ch-se { right: -8px; bottom: -8px; cursor: nwse-resize; }
+.crop-rect .ch-sw { left: -8px; bottom: -8px; cursor: nesw-resize; }
+.crop-rect .ch-n { left: calc(50% - 7px); top: -8px; cursor: ns-resize; }
+.crop-rect .ch-s { left: calc(50% - 7px); bottom: -8px; cursor: ns-resize; }
+.crop-rect .ch-w { left: -8px; top: calc(50% - 7px); cursor: ew-resize; }
+.crop-rect .ch-e { right: -8px; top: calc(50% - 7px); cursor: ew-resize; }
+
+button.small.on, .btn.small.on { background: var(--accent-fill, #cdb6fa); border-color: var(--accent, #1f5fa8); color: var(--ink, #222); font-weight: 700; }

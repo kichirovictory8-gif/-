@@ -1591,7 +1591,7 @@ function newBlock(type) {
     case 'mastermix': return mmNewBlock();
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };
-    case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
+    case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, zoom: 100, flipx: false, flipy: false, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
   }
 }
 let lastField = null;
@@ -2557,8 +2557,11 @@ function gelImgBox(b, extra = '') {
   const c = b.crop || { t: 0, b: 0, l: 0, r: 0 };
   const fw = Math.max(0.05, 1 - (c.l + c.r) / 100), fh = Math.max(0.05, 1 - (c.t + c.b) / 100);
   const ar = (b.nw && b.nh) ? (b.nw * fw) / (b.nh * fh) : 1.4;
-  const rot = num(b.rot) || 0;   // 傾き補正（画像だけを回す。回転の中心は切り抜き後の中央）
-  const tr = rot ? `transform:rotate(${rot}deg);transform-origin:${(c.l + fw * 50).toFixed(2)}% ${(c.t + fh * 50).toFixed(2)}%;` : '';
+  // 傾き・ズーム・反転は画像だけに掛ける（中心は切り抜き後の中央）。切り抜きは位置で表す
+  const rot = num(b.rot) || 0, zoom = (num(b.zoom) || 100) / 100;
+  const sx = (b.flipx ? -1 : 1) * zoom, sy = (b.flipy ? -1 : 1) * zoom;
+  const needT = rot || b.flipx || b.flipy || Math.abs(zoom - 1) > 1e-6;
+  const tr = needT ? `transform:rotate(${rot}deg) scale(${sx.toFixed(3)},${sy.toFixed(3)});transform-origin:${(c.l + fw * 50).toFixed(2)}% ${(c.t + fh * 50).toFixed(2)}%;` : '';
   return `<div class="g-img" style="aspect-ratio:${ar}"><img src="${b.src}" alt="" style="width:${100 / fw}%;left:${-c.l / fw}%;top:${-c.t / fh}%;${tr}filter:brightness(${b.bright || 100}%) contrast(${b.contrast || 100}%)">${extra}</div>`;
 }
 // ゲルの作り方（小ゲルの量。大ゲルは自動で2倍）
@@ -2621,8 +2624,8 @@ function gelMixHtml(b, ctx) {
 }
 // 泳動画像ブロックは画像を複数持てる。1枚目はブロック自身に、2枚目以降は b.more[] に入れる
 //   画像ごとの設定（画像・切り抜き・明るさ・レーン・目盛り・上のラベル・文字の大きさなど）
-const GEL_IMG_KEYS = ['src', 'nw', 'nh', 'width', 'crop', 'rot', 'bright', 'contrast', 'count', 'unit', 'unit_pos', 'markers', 'lanes', 'groups', 'grp_caps', 'cap_names', 'cap_marks', 'mk_fs', 'lane_fs', 'name_fs', 'grp_fs', 'name_rot'];
-const newGelImg = (width = 48) => ({ src: '', nw: 0, nh: 0, width, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) });
+const GEL_IMG_KEYS = ['src', 'nw', 'nh', 'width', 'crop', 'rot', 'zoom', 'flipx', 'flipy', 'bright', 'contrast', 'count', 'unit', 'unit_pos', 'mk_side', 'markers', 'arrows', 'lanes', 'groups', 'grp_caps', 'cap_names', 'cap_marks', 'mk_fs', 'lane_fs', 'name_fs', 'grp_fs', 'name_rot'];
+const newGelImg = (width = 48) => ({ src: '', nw: 0, nh: 0, width, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, zoom: 100, flipx: false, flipy: false, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) });
 // ラダー（マーカー）のプリセット。bands は大きい順の bp、bright は太字にする代表バンド
 const LADDER_PRESETS = {
   DM3200: { name: 'DM3200（SMOBIO ExcelBand 1KB Plus, 0.1〜10 kb）', unit: '(bp)',
@@ -2721,6 +2724,17 @@ function tubesEdHtml(b, bp) {
       <td><select data-bind="${bp}.tubes.${k}.kind" data-rerender="1">${Object.entries(TUBE_KINDS).map(([v, [l]]) => `<option value="${v}" ${t.kind === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
       <td>${inp(`${bp}.tubes.${k}.vol`, t.vol, '例：19uL', '80px')}</td></tr>`).join('')}</table>`;
 }
+// 画像の調整（切り抜き・移動・ズーム）用のプレビュー：元の画像の上で枠をドラッグ
+function gelCropPreviewHtml(b, bp) {
+  if (!b.src) return '';
+  const c = b.crop || { t: 0, b: 0, l: 0, r: 0 };
+  const ar = (b.nw && b.nh) ? b.nw / b.nh : 1.4;
+  const hs = ['nw', 'n', 'ne', 'e', 'se', 's', 'sw', 'w'];
+  return `<div class="gel-crop" data-path="${bp}">
+    <div class="g-img cropedit" style="aspect-ratio:${ar}"><img src="${b.src}" alt="" style="width:100%;left:0;top:0;filter:brightness(${b.bright || 100}%) contrast(${b.contrast || 100}%)">
+      <div class="crop-rect" data-crop="move" data-path="${bp}" style="left:${c.l}%;top:${c.t}%;width:${100 - c.l - c.r}%;height:${100 - c.t - c.b}%">${hs.map(k => `<i class="ch ch-${k}" data-crop="${k}" data-path="${bp}"></i>`).join('')}</div></div>
+    <div class="muted">白い枠＝残す範囲。枠の中をドラッグ＝動かす／角・辺をドラッグ＝広さを変える（狭くすると拡大）。暗い所は切り落とされます。</div>`;
+}
 function gelPreviewHtml(b, bp) {
   if (!b.src) return '';
   const lanes = b.lanes.map((l, k) => `<div class="lh" data-drag="lane" data-path="${bp}" data-k="${k}" style="left:${l.x * 100}%"><span>${esc(stripMarks(l.mark) || k + 1)}</span></div>`).join('');
@@ -2773,10 +2787,13 @@ function gelImgEdHtml(b, bp, key, multi) {
     <div class="imgdrop" data-imgdrop="${key}">${b.src ? '<span>別の画像に替えるときは、ここにドラッグ＆ドロップ</span>' : '<span>ここに泳動画像をドラッグ＆ドロップ（TIFF・PNG・JPEG など）</span>'}</div>
     <div class="row"><input type="file" accept="image/*,.tif,.tiff" data-act="img" data-i="${key}"></div>
     ${b.src ? `<div class="sliders">
-      <b>傾き補正</b><label class="sl">回転<input type="range" min="-15" max="15" step="0.5" data-bind="${bp}.rot" data-num="1" data-live="1" value="${num(b.rot) || 0}"><span>${num(b.rot) || 0}</span></label>°（曲がったゲルをまっすぐに。回したあと「切り抜き」で白い角を切ってください）
+      <b>傾き</b><label class="sl">回転<input type="range" min="-15" max="15" step="0.5" data-bind="${bp}.rot" data-num="1" data-live="1" value="${num(b.rot) || 0}"><span>${num(b.rot) || 0}</span></label>°
+      　<b>拡大</b><label class="sl">ズーム<input type="range" min="100" max="300" step="10" data-bind="${bp}.zoom" data-num="1" data-live="1" value="${num(b.zoom) || 100}"><span>${num(b.zoom) || 100}</span></label>%
+      　<b>反転</b><button type="button" class="small${b.flipx ? ' on' : ''}" data-fig="flipx" data-path="${bp}">左右</button> <button type="button" class="small${b.flipy ? ' on' : ''}" data-fig="flipy" data-path="${bp}">上下</button>
       <br><b>切り抜き</b>${sl('crop.t', '上', c.t, 0, 45)}${sl('crop.b', '下', c.b, 0, 45)}${sl('crop.l', '左', c.l, 0, 45)}${sl('crop.r', '右', c.r, 0, 45)}
       <br><b>明るさ</b>${sl('bright', '明るさ', b.bright || 100, 30, 300)}${sl('contrast', 'コントラスト', b.contrast || 100, 30, 300)}
-      <button type="button" class="small" data-fig="reset-img" data-path="${bp}">傾き・切り抜き・明るさを元に戻す</button></div>
+      <button type="button" class="small" data-fig="reset-img" data-path="${bp}">傾き・ズーム・反転・切り抜き・明るさを元に戻す</button></div>
+      ${gelCropPreviewHtml(b, bp)}
       ${gelPreviewHtml(b, bp)}` : ''}
     <div class="row" style="margin-top:6px">レーン数 <input type="number" min="1" max="30" data-bind="${bp}.count" data-num="1" data-resize="1" value="${b.lanes.length}" style="width:60px">
       <button type="button" class="small" data-fig="equalize" data-path="${bp}">最初と最後の間を等間隔にそろえる</button>
@@ -2820,7 +2837,9 @@ function figAction(doc, t) {
   switch (t.dataset.fig) {
     case 'marks-num': b.tubes.forEach((x, k) => { x.mark = String(k + 1); }); return true;
     case 'equalize': equalizeLanes(b); return true;
-    case 'reset-img': b.crop = { t: 0, b: 0, l: 0, r: 0 }; b.rot = 0; b.bright = 100; b.contrast = 100; return true;
+    case 'reset-img': b.crop = { t: 0, b: 0, l: 0, r: 0 }; b.rot = 0; b.zoom = 100; b.flipx = false; b.flipy = false; b.bright = 100; b.contrast = 100; return true;
+    case 'flipx': b.flipx = !b.flipx; return true;
+    case 'flipy': b.flipy = !b.flipy; return true;
     case 'mk-add': (b.markers = b.markers || []).push({ label: '', y: 50 }); return true;
     case 'mk-preset': {
       const sel = t.closest('.row') && t.closest('.row').querySelector('select[data-ladsel]');
@@ -2890,6 +2909,40 @@ function bindGelDrag(root, doc, onDone) {
       h.onpointermove = ev => {
         if (h.dataset.drag === 'lane') { const x = Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width)); b.lanes[k].x = Math.round(x * 1000) / 1000; h.style.left = x * 100 + '%'; }
         else { const y = Math.min(100, Math.max(0, (ev.clientY - box.top) / box.height * 100)); b.markers[k].y = Math.round(y * 10) / 10; h.style.top = y + '%'; }
+      };
+      h.onpointerup = () => { h.onpointermove = null; h.onpointerup = null; onDone(); };
+    };
+  });
+  bindCropDrag(root, doc, onDone);
+}
+// 切り抜き枠（白い枠）のドラッグ：中＝移動、角・辺＝範囲変更
+function bindCropDrag(root, doc, onDone) {
+  const cl = v => Math.max(0, Math.min(95, Math.round(v * 10) / 10));
+  root.querySelectorAll('[data-crop]').forEach(h => {
+    h.onpointerdown = e => {
+      e.preventDefault(); e.stopPropagation();
+      const box = h.closest('.g-img').getBoundingClientRect();
+      const b = getPath(doc, h.dataset.path), kind = h.dataset.crop;
+      const s0 = { ...(b.crop || { t: 0, b: 0, l: 0, r: 0 }) }, sx = e.clientX, sy = e.clientY;
+      const rect = h.classList.contains('crop-rect') ? h : h.closest('.crop-rect');
+      h.setPointerCapture(e.pointerId);
+      h.onpointermove = ev => {
+        const px = (ev.clientX - box.left) / box.width * 100, py = (ev.clientY - box.top) / box.height * 100;
+        const dx = (ev.clientX - sx) / box.width * 100, dy = (ev.clientY - sy) / box.height * 100;
+        const c = { ...s0 };
+        if (kind === 'move') {
+          let l = cl(s0.l + dx), r = cl(s0.r - dx), t = cl(s0.t + dy), bo = cl(s0.b - dy);
+          if (l + r > 98 || Math.abs((l + r) - (s0.l + s0.r)) > 0.6) { l = s0.l; r = s0.r; }   // 幅は保つ
+          if (t + bo > 98 || Math.abs((t + bo) - (s0.t + s0.b)) > 0.6) { t = s0.t; bo = s0.b; }
+          c.l = l; c.r = r; c.t = t; c.b = bo;
+        } else {
+          if (kind.includes('w')) c.l = cl(Math.min(px, 100 - s0.r - 3));
+          if (kind.includes('e')) c.r = cl(Math.min(100 - px, 100 - s0.l - 3));
+          if (kind.includes('n')) c.t = cl(Math.min(py, 100 - s0.b - 3));
+          if (kind.includes('s')) c.b = cl(Math.min(100 - py, 100 - s0.t - 3));
+        }
+        b.crop = c;
+        if (rect) { rect.style.left = c.l + '%'; rect.style.top = c.t + '%'; rect.style.width = (100 - c.l - c.r) + '%'; rect.style.height = (100 - c.t - c.b) + '%'; }
       };
       h.onpointerup = () => { h.onpointermove = null; h.onpointerup = null; onDone(); };
     };
@@ -3002,9 +3055,12 @@ function figPathOf(bind) {
 }
 function refreshGelPreview(root, doc, t) {
   const bp = figPathOf(t.dataset.bind);
+  const b = getPath(doc, bp);
+  // 切り抜きのスライダーを動かしたら、調整プレビューの白い枠も合わせる
+  const rect = root.querySelector(`.gel-crop[data-path="${bp}"] .crop-rect`);
+  if (rect && b && b.crop) { const c = b.crop; rect.style.left = c.l + '%'; rect.style.top = c.t + '%'; rect.style.width = (100 - c.l - c.r) + '%'; rect.style.height = (100 - c.t - c.b) + '%'; }
   const pv = root.querySelector(`.gel-prev[data-path="${bp}"]`);
   if (!pv) return;
-  const b = getPath(doc, bp);
   pv.outerHTML = gelPreviewHtml(b, bp).replace(/<div class="muted">[\s\S]*$/, '');
   return true;
 }

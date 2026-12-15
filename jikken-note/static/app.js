@@ -2680,7 +2680,19 @@ function gelFigHtml(b, ctx, attr = '') {
   const unit = mks.length && b.unit ? `<div class="g-unit">${esc(b.unit)}</div>` : '';
   // 単位（bp）を上に置くときは、文字の上端を画像の上端にそろえて目盛りの列の一番上に書く
   const unitTop = unitPos === 'top' && unit ? `<div class="g-unit-top">${unit}</div>` : '';
-  const mkCol = mks.length ? `<div class="g-mkcol">${unitTop}<div class="g-mk" style="min-width:${mkW}em;font-size:${(0.857 * pc(b.mk_fs)).toFixed(3)}em">${mks.map(m => `<div class="g-tick${m.bold ? ' bold' : ''}" style="top:${m.y}%">${m.bold ? `<b>${inlineFmt(m.label, sub)}</b>` : inlineFmt(m.label, sub)}</div>`).join('')}</div></div>` : '<div></div>';
+  // 目盛りの列（左・右どちらも作れる）
+  const mkColHtml = side => mks.length ? `<div class="g-mkcol ${side}">${unitTop}<div class="g-mk ${side}" style="min-width:${mkW}em;font-size:${(0.857 * pc(b.mk_fs)).toFixed(3)}em">${mks.map(m => `<div class="g-tick${m.bold ? ' bold' : ''}" style="top:${m.y}%">${m.bold ? `<b>${inlineFmt(m.label, sub)}</b>` : inlineFmt(m.label, sub)}</div>`).join('')}</div></div>` : '<div></div>';
+  const leftSide = b.mk_side !== 'right', rightSide = b.mk_side === 'both' || b.mk_side === 'right';
+  const leftCol = leftSide ? mkColHtml('left') : '<div></div>';
+  const rightCol = rightSide ? mkColHtml('right') : '';
+  const cols = rightSide ? 'auto minmax(0,1fr) auto' : 'auto minmax(0,1fr)';
+  const rt = rightSide ? '<div></div>' : '';   // 3列のときの右端の空セル
+  // バンドに付ける矢印＋ラベル（画像の上に重ねる。位置は画像に対する%）
+  const arrowH = (b.arrows || []).filter(a => a.label || a.dir).map(a => {
+    const d = a.dir || 'left', tip = { left: '◀', right: '▶', up: '▲', down: '▼' }[d] || '◀';
+    const lbl = `<span class="g-arr-lbl">${inlineFmt(a.label || '', sub)}</span>`, tipS = `<span class="g-arr-tip">${tip}</span>`;
+    return `<div class="g-arr d-${d}" style="left:${a.x}%;top:${a.y}%;font-size:${(0.82 * pc(b.mk_fs)).toFixed(3)}em">${(d === 'left' || d === 'up') ? tipS + lbl : lbl + tipS}</div>`;
+  }).join('');
   // 上のラベル（複数レーンをまとめて横線＋文字）。段ごとに1行、段1がレーン名のすぐ上
   const xs = b.lanes.map(l => l.x), n = xs.length;
   const edge = (k, side) => {   // k: 0始まりのレーン、side: -1 左端 / +1 右端
@@ -2696,15 +2708,15 @@ function gelFigHtml(b, ctx, attr = '') {
       const L = edge(a, -1) * 100, R = edge(z, 1) * 100;
       return `<div class="g-grp${g.bar === false ? '' : ' bar'}" style="left:${L}%;width:${R - L}%"><span>${inlineFmt(g.text || '', sub)}</span></div>`;
     }).join('');
-    return `${cap((b.grp_caps || {})[lv])}<div class="g-main g-grprow" style="font-size:${pc(b.grp_fs)}em">${items}</div>`;
+    return `${cap((b.grp_caps || {})[lv])}<div class="g-main g-grprow" style="font-size:${pc(b.grp_fs)}em">${items}</div>${rt}`;
   }).join('');
   return `<div class="gel"${attr} style="width:${(b.width || 80) * 1.64}mm">
-    <div class="g-grid">
+    <div class="g-grid" style="grid-template-columns:${cols}">
       ${grpRows}
-      ${names ? `${cap(b.cap_names)}<div class="g-main">${names}</div>` : ''}
-      ${cap(b.cap_marks)}<div class="g-main">${marks}</div>
-      ${mkCol}<div class="g-main">${gelImgBox(b)}</div>
-      ${unitPos === 'bottom' && unit ? `<div class="g-uc bottom">${unit}</div><div></div>` : ''}
+      ${names ? `${cap(b.cap_names)}<div class="g-main">${names}</div>${rt}` : ''}
+      ${cap(b.cap_marks)}<div class="g-main">${marks}</div>${rt}
+      ${leftCol}<div class="g-main">${gelImgBox(b, arrowH)}</div>${rightCol}
+      ${unitPos === 'bottom' && unit ? `<div class="g-uc bottom">${leftSide ? unit : ''}</div><div></div>${rightSide ? `<div class="g-uc bottom right">${unit}</div>` : rt}` : ''}
     </div></div>`;
 }
 
@@ -2739,8 +2751,9 @@ function gelPreviewHtml(b, bp) {
   if (!b.src) return '';
   const lanes = b.lanes.map((l, k) => `<div class="lh" data-drag="lane" data-path="${bp}" data-k="${k}" style="left:${l.x * 100}%"><span>${esc(stripMarks(l.mark) || k + 1)}</span></div>`).join('');
   const mks = (b.markers || []).map((m, k) => `<div class="mh" data-drag="marker" data-path="${bp}" data-k="${k}" style="top:${m.y}%"><span>${esc(m.label || '目盛り')}</span></div>`).join('');
-  return `<div class="gel-prev" data-path="${bp}">${gelImgBox(b, lanes + mks)}</div>
-    <div class="muted">青い縦線＝レーンの位置、オレンジの横線＝マーカーの目盛り。線をドラッグして合わせてください。</div>`;
+  const arr = (b.arrows || []).map((a, k) => `<div class="ah d-${a.dir || 'left'}" data-drag="arrow" data-path="${bp}" data-k="${k}" style="left:${num(a.x) || 50}%;top:${num(a.y) || 50}%"><span>${esc(stripMarks(a.label) || '矢印')}</span></div>`).join('');
+  return `<div class="gel-prev" data-path="${bp}">${gelImgBox(b, lanes + mks + arr)}</div>
+    <div class="muted">青い縦線＝レーンの位置、オレンジの横線＝マーカーの目盛り、赤い印＝バンドの矢印。ドラッグして合わせてください。</div>`;
 }
 function gelEdHtml(b, bp) {
   if (!b.mix) b.mix = clone(DEFAULT_GEL_MIX);
@@ -2800,7 +2813,8 @@ function gelImgEdHtml(b, bp, key, multi) {
       <button type="button" class="small primary" data-fig="from-tubes" data-path="${bp}">チューブ図から名前を引き継ぐ</button></div>
     <table class="ed"><tr><th>レーン</th><th>上の記号（M, 1, 2…）</th><th>サンプル名（斜めに表示）</th></tr>
     ${b.lanes.map((l, k) => `<tr><td>${k + 1}</td><td>${inp(`${bp}.lanes.${k}.mark`, l.mark, '', '70px')}</td><td>${inp(`${bp}.lanes.${k}.name`, l.name, '例：1kb ladder')}</td></tr>`).join('')}</table>
-    <div class="row" style="margin-top:6px"><b>マーカーの目盛り（左側）</b> 単位 ${inp(bp + '.unit', b.unit, '(bp)', '60px')} を目盛りの <select data-bind="${bp}.unit_pos" data-rerender="1"><option value="top" ${b.unit_pos !== 'bottom' ? 'selected' : ''}>上</option><option value="bottom" ${b.unit_pos === 'bottom' ? 'selected' : ''}>下</option></select> に表示
+    <div class="row" style="margin-top:6px"><b>マーカーの目盛り</b> 位置 <select data-bind="${bp}.mk_side" data-rerender="1"><option value="left" ${(b.mk_side || 'left') === 'left' ? 'selected' : ''}>左だけ</option><option value="both" ${b.mk_side === 'both' ? 'selected' : ''}>左右の両方</option><option value="right" ${b.mk_side === 'right' ? 'selected' : ''}>右だけ</option></select>
+      単位 ${inp(bp + '.unit', b.unit, '(bp)', '60px')} を目盛りの <select data-bind="${bp}.unit_pos" data-rerender="1"><option value="top" ${b.unit_pos !== 'bottom' ? 'selected' : ''}>上</option><option value="bottom" ${b.unit_pos === 'bottom' ? 'selected' : ''}>下</option></select> に表示
       <button type="button" class="small" data-fig="mk-add" data-path="${bp}">＋ 目盛りを追加</button></div>
     <div class="row" style="margin-top:4px">ラダーのプリセット
       <select data-ladsel>${Object.entries(LADDER_PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.name)}</option>`).join('')}</select>
@@ -2808,6 +2822,13 @@ function gelImgEdHtml(b, bp, key, multi) {
       <span class="muted">入れたあと、オレンジの横線をドラッグして自分のゲルのバンド位置に合わせてください（太字＝目印バンド）</span></div>
     <table class="ed">${(b.markers || []).map((m, k) => `<tr><td>${inp(`${bp}.markers.${k}.label`, m.label, '例：1k', '80px')}</td><td>上から ${inp(`${bp}.markers.${k}.y`, m.y, '', '50px')} %</td>
       <td><button type="button" class="small" data-fig="mk-del" data-path="${bp}" data-k="${k}">×</button></td></tr>`).join('')}</table>
+    <div class="row" style="margin-top:8px"><b>バンドの矢印＋ラベル</b>
+      <button type="button" class="small" data-fig="arr-add" data-path="${bp}">＋ 矢印を追加</button>
+      <span class="muted">上のプレビューで赤い印をドラッグして、目的のバンドに合わせてください</span></div>
+    ${(b.arrows || []).length ? `<table class="ed"><tr><th>向き</th><th>ラベル</th><th></th></tr>
+    ${b.arrows.map((a, k) => `<tr><td><select data-bind="${bp}.arrows.${k}.dir" data-rerender="1">${[['left', '◀ 左向き'], ['right', '右向き ▶'], ['up', '▲ 上向き'], ['down', '▼ 下向き']].map(([v, l]) => `<option value="${v}" ${(a.dir || 'left') === v ? 'selected' : ''}>${l}</option>`).join('')}</select></td>
+      <td>${inp(`${bp}.arrows.${k}.label`, a.label, '例：目的バンド', '180px')}</td>
+      <td><button type="button" class="small" data-fig="arr-del" data-path="${bp}" data-k="${k}">×</button></td></tr>`).join('')}</table>` : ''}
     <div class="row" style="margin-top:8px"><b>文字の大きさ（%）</b>
       目盛りの数字 ${inp(bp + '.mk_fs', b.mk_fs, '100', '50px')}
       レーンの記号 ${inp(bp + '.lane_fs', b.lane_fs, '100', '50px')}
@@ -2865,6 +2886,8 @@ function figAction(doc, t) {
     case 'gmm-del': b.mm.rows.splice(+t.dataset.k, 1); return true;
     case 'gmm-reset': b.mm = DEFAULT_GIB_MM(); return true;
     case 'mk-del': b.markers.splice(+t.dataset.k, 1); return true;
+    case 'arr-add': (b.arrows = b.arrows || []).push({ x: 60, y: 45, dir: 'left', label: '' }); return true;
+    case 'arr-del': b.arrows.splice(+t.dataset.k, 1); return true;
     case 'grp-add': (b.groups = b.groups || []).push({ level: 1, from: 1, to: b.lanes.length, text: '', bar: true }); return true;
     case 'grp-del': b.groups.splice(+t.dataset.k, 1); return true;
     case 'gimg-add': editGelImages(b, L => L.push(newGelImg())); return true;
@@ -2908,6 +2931,7 @@ function bindGelDrag(root, doc, onDone) {
       h.setPointerCapture(e.pointerId);
       h.onpointermove = ev => {
         if (h.dataset.drag === 'lane') { const x = Math.min(1, Math.max(0, (ev.clientX - box.left) / box.width)); b.lanes[k].x = Math.round(x * 1000) / 1000; h.style.left = x * 100 + '%'; }
+        else if (h.dataset.drag === 'arrow') { const x = Math.min(100, Math.max(0, (ev.clientX - box.left) / box.width * 100)), y = Math.min(100, Math.max(0, (ev.clientY - box.top) / box.height * 100)); b.arrows[k].x = Math.round(x * 10) / 10; b.arrows[k].y = Math.round(y * 10) / 10; h.style.left = x + '%'; h.style.top = y + '%'; }
         else { const y = Math.min(100, Math.max(0, (ev.clientY - box.top) / box.height * 100)); b.markers[k].y = Math.round(y * 10) / 10; h.style.top = y + '%'; }
       };
       h.onpointerup = () => { h.onpointermove = null; h.onpointerup = null; onDone(); };

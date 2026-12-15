@@ -1591,7 +1591,7 @@ function newBlock(type) {
     case 'mastermix': return mmNewBlock();
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };
-    case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
+    case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
   }
 }
 let lastField = null;
@@ -2557,7 +2557,9 @@ function gelImgBox(b, extra = '') {
   const c = b.crop || { t: 0, b: 0, l: 0, r: 0 };
   const fw = Math.max(0.05, 1 - (c.l + c.r) / 100), fh = Math.max(0.05, 1 - (c.t + c.b) / 100);
   const ar = (b.nw && b.nh) ? (b.nw * fw) / (b.nh * fh) : 1.4;
-  return `<div class="g-img" style="aspect-ratio:${ar}"><img src="${b.src}" alt="" style="width:${100 / fw}%;left:${-c.l / fw}%;top:${-c.t / fh}%;filter:brightness(${b.bright || 100}%) contrast(${b.contrast || 100}%)">${extra}</div>`;
+  const rot = num(b.rot) || 0;   // 傾き補正（画像だけを回す。回転の中心は切り抜き後の中央）
+  const tr = rot ? `transform:rotate(${rot}deg);transform-origin:${(c.l + fw * 50).toFixed(2)}% ${(c.t + fh * 50).toFixed(2)}%;` : '';
+  return `<div class="g-img" style="aspect-ratio:${ar}"><img src="${b.src}" alt="" style="width:${100 / fw}%;left:${-c.l / fw}%;top:${-c.t / fh}%;${tr}filter:brightness(${b.bright || 100}%) contrast(${b.contrast || 100}%)">${extra}</div>`;
 }
 // ゲルの作り方（小ゲルの量。大ゲルは自動で2倍）
 //   kind: 'pct' の行（Agarose）は「%(w/v) × 最初の mL の行の量」で g を計算する
@@ -2619,8 +2621,20 @@ function gelMixHtml(b, ctx) {
 }
 // 泳動画像ブロックは画像を複数持てる。1枚目はブロック自身に、2枚目以降は b.more[] に入れる
 //   画像ごとの設定（画像・切り抜き・明るさ・レーン・目盛り・上のラベル・文字の大きさなど）
-const GEL_IMG_KEYS = ['src', 'nw', 'nh', 'width', 'crop', 'bright', 'contrast', 'count', 'unit', 'unit_pos', 'markers', 'lanes', 'groups', 'grp_caps', 'cap_names', 'cap_marks', 'mk_fs', 'lane_fs', 'name_fs', 'grp_fs', 'name_rot'];
-const newGelImg = (width = 48) => ({ src: '', nw: 0, nh: 0, width, crop: { t: 0, b: 0, l: 0, r: 0 }, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) });
+const GEL_IMG_KEYS = ['src', 'nw', 'nh', 'width', 'crop', 'rot', 'bright', 'contrast', 'count', 'unit', 'unit_pos', 'markers', 'lanes', 'groups', 'grp_caps', 'cap_names', 'cap_marks', 'mk_fs', 'lane_fs', 'name_fs', 'grp_fs', 'name_rot'];
+const newGelImg = (width = 48) => ({ src: '', nw: 0, nh: 0, width, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) });
+// ラダー（マーカー）のプリセット。bands は大きい順の bp、bright は太字にする代表バンド
+const LADDER_PRESETS = {
+  DM3200: { name: 'DM3200（SMOBIO ExcelBand 1KB Plus, 0.1〜10 kb）', unit: '(bp)',
+    bands: [10000, 8000, 6000, 5000, 4000, 3000, 2500, 2000, 1500, 1000, 900, 800, 700, 600, 500, 400, 300, 200, 100],
+    bright: [3000, 1500, 500] },
+};
+function ladLabel(v) { return v >= 1000 ? (v / 1000).toString().replace(/\.0$/, '') + 'k' : String(v); }
+// プリセットから目盛りを作る。y はおよその位置（移動距離 ∝ -log(bp)）。あとで線をドラッグして合わせる
+function ladderMarkers(p) {
+  const logs = p.bands.map(v => Math.log10(v)), hi = Math.max(...logs), lo = Math.min(...logs), span = (hi - lo) || 1;
+  return p.bands.map(v => ({ label: ladLabel(v), y: Math.round((6 + 88 * (hi - Math.log10(v)) / span) * 10) / 10, bold: p.bright.includes(v) }));
+}
 // [{ g: 画像の設定, p: そのパス }]（1枚目はブロック自身）
 function gelImages(b, bp) {
   return [{ g: b, p: bp }, ...(Array.isArray(b.more) ? b.more : []).map((g, k) => ({ g, p: `${bp}.more.${k}` }))];
@@ -2663,7 +2677,7 @@ function gelFigHtml(b, ctx, attr = '') {
   const unit = mks.length && b.unit ? `<div class="g-unit">${esc(b.unit)}</div>` : '';
   // 単位（bp）を上に置くときは、文字の上端を画像の上端にそろえて目盛りの列の一番上に書く
   const unitTop = unitPos === 'top' && unit ? `<div class="g-unit-top">${unit}</div>` : '';
-  const mkCol = mks.length ? `<div class="g-mkcol">${unitTop}<div class="g-mk" style="min-width:${mkW}em;font-size:${(0.857 * pc(b.mk_fs)).toFixed(3)}em">${mks.map(m => `<div class="g-tick" style="top:${m.y}%">${inlineFmt(m.label, sub)}</div>`).join('')}</div></div>` : '<div></div>';
+  const mkCol = mks.length ? `<div class="g-mkcol">${unitTop}<div class="g-mk" style="min-width:${mkW}em;font-size:${(0.857 * pc(b.mk_fs)).toFixed(3)}em">${mks.map(m => `<div class="g-tick${m.bold ? ' bold' : ''}" style="top:${m.y}%">${m.bold ? `<b>${inlineFmt(m.label, sub)}</b>` : inlineFmt(m.label, sub)}</div>`).join('')}</div></div>` : '<div></div>';
   // 上のラベル（複数レーンをまとめて横線＋文字）。段ごとに1行、段1がレーン名のすぐ上
   const xs = b.lanes.map(l => l.x), n = xs.length;
   const edge = (k, side) => {   // k: 0始まりのレーン、side: -1 左端 / +1 右端
@@ -2759,9 +2773,10 @@ function gelImgEdHtml(b, bp, key, multi) {
     <div class="imgdrop" data-imgdrop="${key}">${b.src ? '<span>別の画像に替えるときは、ここにドラッグ＆ドロップ</span>' : '<span>ここに泳動画像をドラッグ＆ドロップ（TIFF・PNG・JPEG など）</span>'}</div>
     <div class="row"><input type="file" accept="image/*,.tif,.tiff" data-act="img" data-i="${key}"></div>
     ${b.src ? `<div class="sliders">
-      <b>切り抜き</b>${sl('crop.t', '上', c.t, 0, 45)}${sl('crop.b', '下', c.b, 0, 45)}${sl('crop.l', '左', c.l, 0, 45)}${sl('crop.r', '右', c.r, 0, 45)}
+      <b>傾き補正</b><label class="sl">回転<input type="range" min="-15" max="15" step="0.5" data-bind="${bp}.rot" data-num="1" data-live="1" value="${num(b.rot) || 0}"><span>${num(b.rot) || 0}</span></label>°（曲がったゲルをまっすぐに。回したあと「切り抜き」で白い角を切ってください）
+      <br><b>切り抜き</b>${sl('crop.t', '上', c.t, 0, 45)}${sl('crop.b', '下', c.b, 0, 45)}${sl('crop.l', '左', c.l, 0, 45)}${sl('crop.r', '右', c.r, 0, 45)}
       <br><b>明るさ</b>${sl('bright', '明るさ', b.bright || 100, 30, 300)}${sl('contrast', 'コントラスト', b.contrast || 100, 30, 300)}
-      <button type="button" class="small" data-fig="reset-img" data-path="${bp}">切り抜き・明るさを元に戻す</button></div>
+      <button type="button" class="small" data-fig="reset-img" data-path="${bp}">傾き・切り抜き・明るさを元に戻す</button></div>
       ${gelPreviewHtml(b, bp)}` : ''}
     <div class="row" style="margin-top:6px">レーン数 <input type="number" min="1" max="30" data-bind="${bp}.count" data-num="1" data-resize="1" value="${b.lanes.length}" style="width:60px">
       <button type="button" class="small" data-fig="equalize" data-path="${bp}">最初と最後の間を等間隔にそろえる</button>
@@ -2770,6 +2785,10 @@ function gelImgEdHtml(b, bp, key, multi) {
     ${b.lanes.map((l, k) => `<tr><td>${k + 1}</td><td>${inp(`${bp}.lanes.${k}.mark`, l.mark, '', '70px')}</td><td>${inp(`${bp}.lanes.${k}.name`, l.name, '例：1kb ladder')}</td></tr>`).join('')}</table>
     <div class="row" style="margin-top:6px"><b>マーカーの目盛り（左側）</b> 単位 ${inp(bp + '.unit', b.unit, '(bp)', '60px')} を目盛りの <select data-bind="${bp}.unit_pos" data-rerender="1"><option value="top" ${b.unit_pos !== 'bottom' ? 'selected' : ''}>上</option><option value="bottom" ${b.unit_pos === 'bottom' ? 'selected' : ''}>下</option></select> に表示
       <button type="button" class="small" data-fig="mk-add" data-path="${bp}">＋ 目盛りを追加</button></div>
+    <div class="row" style="margin-top:4px">ラダーのプリセット
+      <select data-ladsel>${Object.entries(LADDER_PRESETS).map(([k, p]) => `<option value="${k}">${esc(p.name)}</option>`).join('')}</select>
+      <button type="button" class="small primary" data-fig="mk-preset" data-path="${bp}">この目盛りをまとめて入れる</button>
+      <span class="muted">入れたあと、オレンジの横線をドラッグして自分のゲルのバンド位置に合わせてください（太字＝目印バンド）</span></div>
     <table class="ed">${(b.markers || []).map((m, k) => `<tr><td>${inp(`${bp}.markers.${k}.label`, m.label, '例：1k', '80px')}</td><td>上から ${inp(`${bp}.markers.${k}.y`, m.y, '', '50px')} %</td>
       <td><button type="button" class="small" data-fig="mk-del" data-path="${bp}" data-k="${k}">×</button></td></tr>`).join('')}</table>
     <div class="row" style="margin-top:8px"><b>文字の大きさ（%）</b>
@@ -2801,8 +2820,18 @@ function figAction(doc, t) {
   switch (t.dataset.fig) {
     case 'marks-num': b.tubes.forEach((x, k) => { x.mark = String(k + 1); }); return true;
     case 'equalize': equalizeLanes(b); return true;
-    case 'reset-img': b.crop = { t: 0, b: 0, l: 0, r: 0 }; b.bright = 100; b.contrast = 100; return true;
+    case 'reset-img': b.crop = { t: 0, b: 0, l: 0, r: 0 }; b.rot = 0; b.bright = 100; b.contrast = 100; return true;
     case 'mk-add': (b.markers = b.markers || []).push({ label: '', y: 50 }); return true;
+    case 'mk-preset': {
+      const sel = t.closest('.row') && t.closest('.row').querySelector('select[data-ladsel]');
+      const p = LADDER_PRESETS[sel ? sel.value : 'DM3200'];
+      if (!p) return false;
+      if ((b.markers || []).filter(m => m.label).length && !confirm(`今の目盛りを、${p.name.split('（')[0]} の目盛り（${p.bands.length}本）に置き換えますか？`)) return false;
+      b.unit = p.unit;
+      b.markers = ladderMarkers(p);
+      toast(`${p.name.split('（')[0]} の目盛り（${p.bands.length}本）を入れました。線をドラッグしてゲルに合わせてください`);
+      return true;
+    }
     case 'mix-add': (b.mix = b.mix || clone(DEFAULT_GEL_MIX)).push({ name: '', amt: '' }); return true;
     case 'mix-del': b.mix.splice(+t.dataset.k, 1); return true;
     case 'mix-reset': b.mix = clone(DEFAULT_GEL_MIX); return true;

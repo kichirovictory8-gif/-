@@ -3583,6 +3583,154 @@ async function paginateHtml(doc, opts) {
 }
 
 // ============================================================
+// 実験ログ（人ごとのフォルダ・エクセルのようなシート）
+// ============================================================
+const LOG_OWNERS = ['浅田', '大山', '須賀'];
+const LOG_COLORS = ['#2f6fd6', '#1f9d57', '#d98324', '#8b5cf6', '#d84a7a', '#0e9f9f', '#b58900', '#5a7d2a'];
+const mdOf = s => { if (!s) return ''; const p = String(s).split('-'); return p.length === 3 ? `${+p[1]}/${+p[2]}` : s; };
+const ymdOf = s => s ? String(s).replace(/-/g, '/') : '';
+// 「続き」の鎖をたどって、同じまとまりに色を割り当てる
+function logChainInfo(entries) {
+  const byId = {}; entries.forEach(e => { byId[e.id] = e; });
+  const rootOf = {};
+  entries.forEach(e => { let cur = e, g = 0; while (cur.prev && byId[cur.prev] && g++ < 2000) cur = byId[cur.prev]; rootOf[e.id] = cur.id; });
+  const cnt = {}; entries.forEach(e => { cnt[rootOf[e.id]] = (cnt[rootOf[e.id]] || 0) + 1; });
+  const ordered = entries.slice().sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
+  const colorOf = {}; let ci = 0;
+  ordered.forEach(e => { const r = rootOf[e.id]; if (cnt[r] >= 2 && !(r in colorOf)) { colorOf[r] = LOG_COLORS[ci % LOG_COLORS.length]; ci++; } });
+  return { byId, rootOf, cnt, colorOf };
+}
+// フォルダ一覧（浅田・大山・須賀）
+async function viewLog() {
+  $app.onclick = null;
+  const lists = await Promise.all(LOG_OWNERS.map(o => api.get('logs?owner=' + encodeURIComponent(o))));
+  const cards = LOG_OWNERS.map((o, i) => {
+    const n = lists[i].length;
+    const last = lists[i].reduce((m, e) => (e.date > m ? e.date : m), '');
+    return `<a class="folder-card" href="#/log/${encodeURIComponent(o)}">
+      <div class="fc-ico">📒</div>
+      <div class="fc-main"><div class="fc-name">${esc(o)}</div>
+        <div class="fc-sub">${n} 件${last ? `　最終 ${esc(jpDate(last))}` : ''}</div></div></a>`;
+  }).join('');
+  $app.innerHTML = `<div class="toolbar"><h2 style="margin:0">実験ログ</h2></div>
+    <div class="muted" style="margin:-4px 0 14px">いつ・どの実験をして、実験ノートの何ページにあるかを残すメモ帳です。人ごとのフォルダに分かれています。開いて行を書き込み、関連する実験は「続き」でつなげます。</div>
+    <div class="folder-grid">${cards}</div>`;
+}
+// 1人分のシート（その場で編集）
+async function viewLogSheet(ownerRaw) {
+  const owner = decodeURIComponent(ownerRaw);
+  if (!LOG_OWNERS.includes(owner)) { go('#/log'); return; }
+  $app.onclick = null;
+  const url = 'logs?owner=' + encodeURIComponent(owner);
+  let entries = await api.get(url);
+  let asc = (localStorage.getItem('jn_log_order') || 'asc') !== 'desc';
+
+  const saveRow = async (id, patch) => {
+    const e = entries.find(x => x.id === id); if (!e) return;
+    Object.assign(e, patch);
+    const u = await putWithCheck('logs/' + id, { date: e.date, title: e.title, page: e.page, prev: e.prev }, e.updated);
+    if (!u) { entries = await api.get(url); draw(); return; }
+    e.updated = u;
+  };
+
+  const draw = () => {
+    const info = logChainInfo(entries);
+    const sorted = entries.slice().sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
+    const disp = asc ? sorted : sorted.slice().reverse();
+    const rowHtml = e => {
+      const col = info.colorOf[info.rootOf[e.id]];
+      const cands = sorted.filter(c => c.id !== e.id && ((c.date || '') < (e.date || '') || ((c.date || '') === (e.date || '') && c.id < e.id)));
+      const opts = `<option value="">―</option>` + cands.map(c => `<option value="${c.id}" ${e.prev === c.id ? 'selected' : ''}>${esc(mdOf(c.date))} ${esc((c.title || '（無題）').slice(0, 16))}</option>`).join('');
+      const prevE = e.prev && info.byId[e.prev];
+      const badge = prevE ? `<div class="lg-cont" style="color:${col || '#888'}">↳ 続き（前回 ${esc(mdOf(prevE.date))}）</div>` : '';
+      return `<tr data-id="${e.id}" class="${col ? 'lg-chain' : ''}"${col ? ` style="--chain:${col}"` : ''}>
+        <td class="lg-stripe"></td>
+        <td class="lg-c-date"><input type="date" data-f="date" value="${esc(e.date)}"></td>
+        <td class="lg-c-title"><input type="text" data-f="title" value="${esc(e.title)}" placeholder="例：Gibson 1回目">${badge}</td>
+        <td class="lg-c-page"><input type="text" data-f="page" value="${esc(e.page)}" placeholder="例：p.12"></td>
+        <td class="lg-c-prev"><select data-f="prev">${opts}</select></td>
+        <td class="lg-c-del"><button class="small" data-del="${e.id}" title="この行を削除">×</button></td></tr>`;
+    };
+    $app.innerHTML = `<div class="toolbar no-print"><div class="row">
+        <a class="btn" href="#/log">← フォルダ</a>
+        <h2 style="margin:0">実験ログ：${esc(owner)}</h2><span class="spacer"></span>
+        <button id="ord">${asc ? '古い順 ↑' : '新しい順 ↓'}</button>
+        <a class="btn" href="#/log/${encodeURIComponent(owner)}/print">印刷</a></div>
+        <div class="muted" style="margin-top:6px">行をその場で書き込めます。関連する実験は「続き」で前の回を選ぶと、同じ色の帯でつながり「続き（前回◯/◯）」と出ます（とびとびでも追えます）。行は日付順に並びます。</div></div>
+      <table class="lg-table"><thead><tr><th class="lg-stripe"></th><th>日付</th><th>実験内容</th><th>ページ</th><th>続き（前の実験）</th><th></th></tr></thead>
+        <tbody>${disp.map(rowHtml).join('') || '<tr><td></td><td colspan="5" class="muted" style="padding:10px 4px">「＋ 行を追加」で書き始めてください。</td></tr>'}</tbody></table>
+      <div class="addbar"><button class="primary" id="addrow">＋ 行を追加</button></div>`;
+    bind();
+  };
+
+  function bind() {
+    document.getElementById('ord').onclick = () => { asc = !asc; localStorage.setItem('jn_log_order', asc ? 'asc' : 'desc'); draw(); };
+    document.getElementById('addrow').onclick = async () => {
+      const d = today();
+      const r = await api.send('POST', 'logs', { owner, date: d, title: '', page: '', prev: null });
+      entries.push({ id: r.id, owner, date: d, title: '', page: '', prev: null, updated: r.updated });
+      draw();
+      const el = $app.querySelector(`tr[data-id="${r.id}"] input[data-f="title"]`); if (el) el.focus();
+    };
+    $app.querySelectorAll('tr[data-id]').forEach(tr => {
+      const id = +tr.dataset.id;
+      tr.querySelectorAll('input[data-f]').forEach(inp => {
+        let t;
+        inp.oninput = () => { clearTimeout(t); t = setTimeout(() => saveRow(id, { [inp.dataset.f]: inp.value }), 500); };
+        inp.onchange = () => { clearTimeout(t); const f = inp.dataset.f; saveRow(id, { [f]: inp.value }).then(() => { if (f === 'date') draw(); }); };
+      });
+      const sel = tr.querySelector('select[data-f="prev"]');
+      sel.onchange = () => { const v = sel.value ? +sel.value : null; saveRow(id, { prev: v }).then(() => draw()); };
+      tr.querySelector('button[data-del]').onclick = async () => {
+        const e = entries.find(x => x.id === id);
+        if (e && (e.title || e.page) && !confirm('この行を削除しますか？（この行を「続き」にしている行は、1つ前の実験につなぎ直します）')) return;
+        await api.send('DELETE', 'logs/' + id);
+        entries = await api.get(url);
+        draw();
+      };
+    });
+  }
+
+  draw();
+  pollFn = sameView(async () => {
+    const fresh = await quietGet(url);
+    const changed = fresh.length !== entries.length || fresh.some(f => { const o = entries.find(x => x.id === f.id); return !o || o.updated !== f.updated; });
+    const editing = document.activeElement && document.activeElement.closest && document.activeElement.closest('.lg-table');
+    if (changed && !editing) { entries = fresh; draw(); }
+  });
+}
+// 1人分のシートを印刷（プロトコルと同じ用紙サイズ）
+async function viewLogPrint(ownerRaw) {
+  const owner = decodeURIComponent(ownerRaw);
+  if (!LOG_OWNERS.includes(owner)) { go('#/log'); return; }
+  $app.onclick = null;
+  const entries = await api.get('logs?owner=' + encodeURIComponent(owner));
+  const info = logChainInfo(entries);
+  const sorted = entries.slice().sort((a, b) => (a.date || '').localeCompare(b.date || '') || a.id - b.id);
+  const rows = sorted.map(e => {
+    const col = info.colorOf[info.rootOf[e.id]];
+    const prevE = e.prev && info.byId[e.prev];
+    const cont = prevE ? `<span class="lp-cont">［続き←${esc(mdOf(prevE.date))}］</span> ` : '';
+    return `<tr>
+      <td class="lp-stripe"><span style="background:${col || 'transparent'}"></span></td>
+      <td class="lp-date">${esc(ymdOf(e.date))}</td>
+      <td class="lp-title">${cont}${esc(e.title)}</td>
+      <td class="lp-page">${esc(e.page)}</td></tr>`;
+  }).join('');
+  $app.innerHTML = `<div class="toolbar no-print"><div class="row"><h2 style="margin:0">印刷プレビュー</h2>
+      <span class="muted">実験ログ：${esc(owner)}</span><span class="spacer"></span>
+      <a class="btn" href="#/log/${encodeURIComponent(owner)}">← 戻る</a>
+      <button class="primary big" id="pr">印刷する</button></div>
+      <div class="muted" style="margin-top:6px">印刷画面では「用紙サイズ：A4」「倍率：100%（既定）」「余白：既定」にし、「ヘッダーとフッター」のチェックを外してください（プロトコルと同じ設定です）。</div></div>
+    <div class="pages"><div class="sheet log-sheet">
+      <div class="date-line">${esc(jpDate(today()))} 現在</div>
+      <h1 class="ptitle">実験ログ　${esc(owner)}</h1>
+      <table class="lp-table"><thead><tr><th class="lp-stripe"></th><th>日付</th><th>実験内容</th><th>ページ</th></tr></thead>
+      <tbody>${rows || '<tr><td></td><td colspan="3" style="text-align:center;color:#888;padding:6mm 0">まだ記録がありません</td></tr>'}</tbody></table>
+    </div></div>`;
+  document.getElementById('pr').onclick = () => window.print();
+}
+// ============================================================
 // 各画面
 // ============================================================
 const routes = [
@@ -3593,6 +3741,9 @@ const routes = [
   [/^#\/record\/(\d+)$/, viewRecord],
   [/^#\/records$/, viewRecords],
   [/^#\/print\/(\d+)$/, viewPrint],
+  [/^#\/log$/, viewLog],
+  [/^#\/log\/([^/]+)\/print$/, viewLogPrint],
+  [/^#\/log\/([^/]+)$/, viewLogSheet],
   [/^#\/help$/, viewHelp],
   [/^#\/notes$/, viewNotes],
   [/^#\/feedback$/, viewFeedback],

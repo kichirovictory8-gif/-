@@ -73,6 +73,7 @@ def auth_token():
 BACKUP_DIR = os.path.join(BASE, "backup")
 AUTO_BACKUP_KEEP = 14
 UPDATE_BACKUP_KEEP = 5   # 更新前のバックアップ（before_update_日時.db）は新しい順にこれだけ残す
+LOG_OWNERS = ["浅田", "大山", "須賀"]   # 実験ログのフォルダ（人）
 
 MIME = {
     ".html": "text/html; charset=utf-8",
@@ -219,6 +220,16 @@ def init_db():
             body TEXT NOT NULL DEFAULT '',
             reply TEXT NOT NULL DEFAULT '',
             done INTEGER NOT NULL DEFAULT 0,
+            created TEXT NOT NULL,
+            updated TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            owner TEXT NOT NULL DEFAULT '',
+            date TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            page TEXT NOT NULL DEFAULT '',
+            prev INTEGER,
             created TEXT NOT NULL,
             updated TEXT NOT NULL
         );
@@ -515,6 +526,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json([{"id": r["id"], "author": r["author"], "body": r["body"],
                                         "reply": r["reply"], "done": bool(r["done"]),
                                         "created": r["created"], "updated": r["updated"]} for r in rows])
+            if p[1] == "logs":
+                # 実験ログ：owner（人）ごとの行を日付・id の昇順で返す
+                owner = (parse_qs(u.query).get("owner") or [""])[0]
+                rows = con.execute("SELECT * FROM logs WHERE owner=? ORDER BY date, id", (owner,)).fetchall()
+                return self.send_json([{"id": r["id"], "owner": r["owner"], "date": r["date"],
+                                        "title": r["title"], "page": r["page"], "prev": r["prev"],
+                                        "updated": r["updated"]} for r in rows])
             if p[1] == "tags":
                 # 注意点・プロトコルで使われているタグと件数
                 cnt = {}
@@ -606,6 +624,19 @@ class Handler(BaseHTTPRequestHandler):
                                 (str(body.get("reply") or "").strip(), now(), int(p[2])))
                     con.commit()
                     return self.send_json({"ok": True})
+            if p[1] == "logs" and len(p) == 2:
+                # 実験ログの行を1つ追加
+                owner = str(body.get("owner") or "")
+                if owner not in LOG_OWNERS:
+                    return self.send_json({"error": "フォルダが不正です"}, 400)
+                prev = body.get("prev")
+                prev = int(prev) if prev not in (None, "", 0) else None
+                cur = con.execute(
+                    "INSERT INTO logs(owner, date, title, page, prev, created, updated) VALUES (?,?,?,?,?,?,?)",
+                    (owner, str(body.get("date") or ""), str(body.get("title") or ""),
+                     str(body.get("page") or ""), prev, now(), now()))
+                con.commit()
+                return self.send_json({"id": cur.lastrowid, "updated": now()})
             if p[1:] == ["ocr"]:
                 # 画像（スクリーンショット）の文字を読む。Windows の文字認識が使えなければ、ブラウザ側で読む
                 res = windows_ocr(base64.b64decode(body.get("data", "")))
@@ -695,7 +726,7 @@ class Handler(BaseHTTPRequestHandler):
             con = connect()
             body = self.read_json()
             data = body["data"]
-            table = {"protocols": "protocols", "records": "records", "notes": "notes"}[p[1]]
+            table = {"protocols": "protocols", "records": "records", "notes": "notes", "logs": "logs"}[p[1]]
             cur = con.execute(f"SELECT updated FROM {table} WHERE id=?", (int(p[2]),)).fetchone()
             if cur is None:
                 return self.send_json({"error": "見つかりません（削除された可能性があります）"}, 404)
@@ -712,6 +743,12 @@ class Handler(BaseHTTPRequestHandler):
             elif p[1] == "notes":
                 con.execute("UPDATE notes SET data=?, updated=? WHERE id=?",
                             (json.dumps(data, ensure_ascii=False), now(), int(p[2])))
+            elif p[1] == "logs":
+                prev = data.get("prev")
+                prev = int(prev) if prev not in (None, "", 0) else None
+                con.execute("UPDATE logs SET date=?, title=?, page=?, prev=?, updated=? WHERE id=?",
+                            (str(data.get("date") or ""), str(data.get("title") or ""),
+                             str(data.get("page") or ""), prev, now(), int(p[2])))
             con.commit()
             new = con.execute(f"SELECT updated FROM {table} WHERE id=?", (int(p[2]),)).fetchone()["updated"]
             self.send_json({"ok": True, "updated": new})
@@ -724,6 +761,14 @@ class Handler(BaseHTTPRequestHandler):
         u, p = self.parts()
         try:
             con = connect()
+            if p[1] == "logs":
+                # 削除する行の「続き」の鎖がつながったまま残るよう、子の prev を付け替える
+                r = con.execute("SELECT prev FROM logs WHERE id=?", (int(p[2]),)).fetchone()
+                parent = r["prev"] if r else None
+                con.execute("UPDATE logs SET prev=?, updated=? WHERE prev=?", (parent, now(), int(p[2])))
+                con.execute("DELETE FROM logs WHERE id=?", (int(p[2]),))
+                con.commit()
+                return self.send_json({"ok": True})
             table = {"protocols": "protocols", "records": "records", "notes": "notes", "feedback": "feedback"}[p[1]]
             con.execute(f"DELETE FROM {table} WHERE id=?", (int(p[2]),))
             con.commit()

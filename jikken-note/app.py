@@ -249,7 +249,55 @@ def init_db():
                 (p["name"], (i + 1) * 10, json.dumps(p, ensure_ascii=False), now(), now()),
             )
     con.commit()
+    ensure_builtin_culture(con)
     con.close()
+
+
+# 本培養（IPTG誘導）のひな型プロトコルを、1回だけ用意する。
+# 新規DBにも既存DBにも入り、settings のフラグで「一度きり」にする（利用者が消したら戻らない）。
+CULTURE_TMPL_FLAG = "builtin_culture_v1"
+CULTURE_STEPS = "\n".join([
+    "1. 前培養の OD を測定し、植菌量を算出",
+    "2. 本培養培地（抗生物質を添加）へ植菌",
+    "3. 37 ℃・200 rpm で振盪培養し、経時的に OD を測定",
+    "4. 倍加時間から到達予測時刻を確認し、目標 OD で誘導前サンプリング",
+    "5. IPTG を終濃度 1 mM で添加し、18 ℃・160 rpm で 15.5 h 誘導",
+    "6. 誘導後サンプリング後、残りを遠心（例 5000 ×g, 10 min, 4 ℃）して菌体を回収",
+    "7. ペレット用体積を OD でそろえて分注・遠心",
+    "8. 上清を除去し、菌体ペレットを −80 ℃ で凍結保存",
+])
+
+
+def ensure_builtin_culture(con):
+    try:
+        flag = con.execute("SELECT value FROM settings WHERE key=?", (CULTURE_TMPL_FLAG,)).fetchone()
+        if flag is not None:
+            return
+        doc = {
+            "name": "大腸菌 本培養〜IPTG誘導〜菌体回収",
+            "title": "大腸菌 本培養 → IPTG誘導 → 菌体回収・凍結保存",
+            "folder": "実験操作",
+            "builtin": "culture",
+            "tags": ["本培養", "IPTG", "無菌操作"],
+            "blocks": [
+                {"type": "heading", "style": "【】", "text": "本培養〜IPTG誘導〜回収", "extra": ""},
+                {"type": "culture"},
+                {"type": "heading", "style": "【】", "text": "操作手順", "extra": ""},
+                {"type": "steps", "text": CULTURE_STEPS},
+                {"type": "heading", "style": "【】", "text": "記入欄", "extra": ""},
+                {"type": "table", "header_row": False, "header_col": True,
+                 "rows": [["気づいたこと・逸脱", ""], ["記入者", ""], ["確認者", ""]]},
+            ],
+            "memo": {"text": "", "print": False},
+        }
+        srt = con.execute("SELECT COALESCE(MAX(sort),0)+10 FROM protocols").fetchone()[0]
+        con.execute("INSERT INTO protocols(name, sort, data, created, updated) VALUES (?,?,?,?,?)",
+                    (doc["name"], srt, json.dumps(doc, ensure_ascii=False), now(), now()))
+        con.execute("INSERT INTO settings(key, value, updated) VALUES (?,?,?)",
+                    (CULTURE_TMPL_FLAG, json.dumps(True), now()))
+        con.commit()
+    except Exception as e:  # noqa  失敗しても起動は続ける
+        print("本培養ひな型の用意に失敗:", e)
 
 
 def backup(auto=False):

@@ -361,6 +361,51 @@ select.small-sel { padding: 2px 4px; font-size: 13px; }
 .sheet .gib-mix table.mat-t td.nm { min-width: 30mm; }
 .sheet .gib-mix .gib-msg { margin: 0; max-width: 70mm; }
 .sheet .gib-mm { margin-top: 1.5mm; }
+/* ===== 本培養（OD計算） ===== */
+.sheet .cul { font-size: 0.95em; }
+.sheet .cul-sec { margin: 1mm 0 2mm; }
+.sheet details.cul-sec { border: 1px solid #c9d6e3; border-radius: 6px; margin: 0 0 8px; background: #fbfdff; break-inside: auto; }
+.sheet details.cul-sec > summary { cursor: pointer; font-weight: bold; padding: 6px 10px; font-family: var(--ui); color: #1f3b5c; list-style-position: inside; }
+.sheet details.cul-sec[open] > summary { border-bottom: 1px solid #e2e9f1; }
+.sheet .cul-secbody { padding: 6px 10px 8px; }
+.sheet .cul-sub { font-weight: bold; margin: 2mm 0 0.5mm; font-size: 0.95em; }
+.sheet .cul-secbody .cul-sub:first-child { margin-top: 0; }
+.sheet .cul-k { margin: 0 0 2.5mm; }
+.sheet .cul-k > .cul-sub:first-child { margin-top: 0; }
+.sheet table.cul-cond { width: auto; }
+.sheet table.cul-cond td { text-align: left; padding: 0.6mm 2mm; }
+.sheet table.cul-cond td.cul-cl { font-weight: bold; background: #f3f6fa; white-space: nowrap; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.sheet table.cul-abx { border-collapse: collapse; }
+.sheet table.cul-abx td { border: 0; padding: 0.4mm 1mm; text-align: left; white-space: nowrap; }
+.sheet table.cul-t td { white-space: nowrap; }
+.sheet table.cul-t td.num { text-align: right; }
+.sheet table.cul-t tr.cul-addrow td { border: 0; text-align: left; padding-top: 3px; }
+.sheet .cul-min > td:first-child, .sheet .cul-cult.cul-min .cul-cult-h { position: relative; }
+.sheet tr.cul-min td, .sheet .cul-cult.cul-min { background: #fff3d6; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.sheet tr.cul-min td:first-child::after { content: " ◀ 最小OD"; font-size: 0.8em; color: #b26a00; font-weight: bold; }
+.sheet .cul-cult { display: inline-block; vertical-align: top; margin: 0 6mm 3mm 0; border: 1px solid #e2e9f1; border-radius: 5px; padding: 4px 8px; }
+.sheet .cul-cult-h { font-weight: bold; margin-bottom: 2px; }
+.sheet table.cul-tp { margin: 0; }
+.sheet .cul-dbl { font-size: 0.86em; margin-top: 3px; line-height: 1.5; }
+.sheet .cul-warn { color: #c0141b; font-weight: bold; font-size: 0.8em; white-space: normal; display: block; max-width: 38mm; margin-top: 0.5mm; line-height: 1.25; text-align: left; }
+.sheet table.cul-t td.num:has(.cul-warn), .sheet table.cul-t td:has(.cul-warn) { white-space: normal; vertical-align: top; }
+.sheet .cul-formulas { font-size: 0.72em; color: #333; line-height: 1.6; margin: 1mm 0 0; border-top: 0.5pt solid #bbb; padding-top: 1mm; }
+.sheet .cul-graph { margin: 2mm 0; }
+.sheet .cul-svg { width: 150mm; max-width: 100%; height: auto; display: block; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.sheet .cul-ax { font-size: 9px; fill: #555; font-family: var(--ui); }
+.sheet .cul-axl { font-size: 10px; fill: #333; font-family: var(--ui); }
+.sheet .cul-tgt { font-size: 9px; fill: #d00; font-family: var(--ui); }
+.sheet .cul-lg { font-size: 10px; fill: #222; font-family: var(--ui); }
+.sheet .cul-nog { font-size: 0.85em; color: #888; padding: 4mm 0; }
+.sheet .cul input.cin { font: inherit; background: var(--var, #fff200); border: 1px solid #e0b400; border-radius: 3px; padding: 0 2px; text-align: right; }
+.sheet .cul .cul-cond input.cin, .sheet .cul .cul-cond input[type=text], .sheet .cul table.cul-abx input[type=text] { text-align: left; }
+@media print {
+  .sheet details.cul-sec { border-color: #999; background: #fff; }
+  .sheet details.cul-sec:not([open]) { display: block; }
+  .sheet details.cul-sec > summary { list-style: none; }
+  .sheet details.cul-sec > summary::-webkit-details-marker { display: none; }
+  .sheet .cul input.cin { background: none; border: 0; }
+}
 /* 泳動画像の上のラベル（複数レーンまとめて） */
 .sheet .g-grprow { position: relative; height: 1.75em; }
 .sheet .g-grp { position: absolute; bottom: 0.25em; display: flex; justify-content: center; white-space: nowrap; line-height: 1.2; }

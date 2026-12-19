@@ -1359,6 +1359,7 @@ function blockInner(b, i, ctx, link = {}) {
     case 'dilution': return renderDilution(b, bp, ctx);
     case 'mastermix': return renderMasterMix(b, bp, ctx);
     case 'gibson': return renderGibson(b, bp, ctx);
+    case 'culture': return renderCulture(b, bp, ctx);
   }
   return '';
 }
@@ -1546,15 +1547,243 @@ function openTaigen(text, onApply) {
 }
 
 // ============================================================
+// 本培養（大腸菌）→ IPTG誘導 → 菌体回収
+//   サンプルごとに OD が違い、植菌量・サンプリング量・ペレット用体積が計算で決まる。
+//   入力した実測値と、そこから出た計算結果の両方を印刷に残す（後から理由を追えるように）。
+// ============================================================
+const CULT_DEF = {
+  vol: 20, od_start: 0.05, od_target: 0.5, samp_const: 900, pellet_base: 15000,
+  iptg_stock: 1, iptg_final: 1, ind_temp: 18, ind_rpm: 160, ind_time: 15.5, gr_temp: 37, gr_rpm: 200,
+};
+const CULT_ABX_DEF = [{ name: 'Amp', stock: 100, final: 100 }, { name: 'Cm', stock: 12.5, final: 12.5 }];
+const CULT_COLORS = ['#2f6fd6', '#1f9d57', '#d98324', '#8b5cf6', '#d84a7a', '#0e9f9f', '#b58900', '#5a7d2a'];
+function cultNewSample(name = '') { return { name, pre_meas: '', pre_dil: 1, tps: [{ time: '', od: '' }], ind_od: '', har_meas: '', har_dil: 1 }; }
+function cultNorm(b) {
+  for (const k in CULT_DEF) if (b[k] === undefined || b[k] === null) b[k] = CULT_DEF[k];
+  if (!Array.isArray(b.abx)) b.abx = CULT_ABX_DEF.map(a => ({ ...a }));
+  if (!Array.isArray(b.samples) || !b.samples.length) b.samples = [1, 2, 3, 4].map(i => cultNewSample('サンプル' + i));
+  b.samples.forEach(s => {
+    if (!Array.isArray(s.tps) || !s.tps.length) s.tps = [{ time: '', od: '' }];
+    if (s.pre_dil === undefined || s.pre_dil === null || s.pre_dil === '') s.pre_dil = 1;
+    if (s.har_dil === undefined || s.har_dil === null || s.har_dil === '') s.har_dil = 1;
+  });
+  return b;
+}
+const rUL = v => isNaN(v) ? NaN : Math.round(v);              // µL は整数
+const rOD = v => isNaN(v) ? NaN : Math.round(v * 1000) / 1000; // OD は小数3桁
+function parseHM(s) { const m = String(s || '').trim().match(/^(\d{1,2})[:：](\d{1,2})$/); if (!m) return NaN; const h = +m[1], mi = +m[2]; if (mi > 59) return NaN; return h * 60 + mi; }
+function fmtHM(min) { if (isNaN(min)) return '—'; min = Math.round(min); const d = Math.floor(min / 1440); const r = ((min % 1440) + 1440) % 1440; const t = `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; return d <= 0 ? t : (d === 1 ? `翌 ${t}` : `+${d}日 ${t}`); }
+
+function cultureCompute(b) {
+  cultNorm(b);
+  const volUL = num(b.vol) * 1000, odStart = num(b.od_start), odTarget = num(b.od_target), K = num(b.samp_const), pelBase = num(b.pellet_base);
+  const n = b.samples.length;
+  const abx = b.abx.map(a => { const per = num(a.final) * num(b.vol) / num(a.stock); return { name: a.name, stock: a.stock, final: a.final, per, tot: per * n }; });
+  const iptgPer = num(b.iptg_final) * num(b.vol) / num(b.iptg_stock);
+  const iptg = { per: iptgPer, tot: iptgPer * n };
+  const samples = b.samples.map(s => {
+    const preMeas = num(s.pre_meas), preDil = num(s.pre_dil), preReal = preMeas * preDil;
+    const jikin = volUL * odStart / preReal;
+    const harMeas = num(s.har_meas), harDil = num(s.har_dil), harReal = harMeas * harDil;
+    const indOD = num(s.ind_od);
+    const sampBefore = K / indOD, sampAfter = K / harReal;
+    const resid = volUL - sampBefore - sampAfter;
+    const pts = (s.tps || []).map(tp => ({ t: parseHM(tp.time), od: num(tp.od) })).filter(p => !isNaN(p.t) && !isNaN(p.od) && p.od > 0).sort((a, z) => a.t - z.t);
+    let dbl2 = NaN, dblReg = NaN, eta2 = NaN, etaReg = NaN, reg = null, last = null;
+    if (pts.length >= 2) {
+      const p1 = pts[pts.length - 2], p2 = pts[pts.length - 1]; last = p2;
+      dbl2 = (p2.t - p1.t) / Math.log2(p2.od / p1.od);
+      const xs = pts.map(p => p.t), ys = pts.map(p => Math.log2(p.od));
+      const xm = xs.reduce((a, c) => a + c, 0) / xs.length, ym = ys.reduce((a, c) => a + c, 0) / ys.length;
+      let sxy = 0, sxx = 0; for (let i = 0; i < xs.length; i++) { sxy += (xs[i] - xm) * (ys[i] - ym); sxx += (xs[i] - xm) ** 2; }
+      const slope = sxx ? sxy / sxx : NaN; dblReg = slope ? 1 / slope : NaN;
+      reg = { slope, intercept: ym - slope * xm };
+      if (last && odTarget > 0) { eta2 = last.t + dbl2 * Math.log2(odTarget / last.od); etaReg = last.t + dblReg * Math.log2(odTarget / last.od); }
+    } else if (pts.length === 1) { last = pts[0]; }
+    return { name: s.name, preMeas, preDil, preReal, jikin, harMeas, harDil, harReal, indOD, sampBefore, sampAfter, resid, pts, dbl2, dblReg, eta2, etaReg, reg, last };
+  });
+  const valid = samples.filter(s => !isNaN(s.harReal) && s.harReal > 0);
+  const minOD = valid.length ? Math.min(...valid.map(s => s.harReal)) : NaN;
+  const minIdx = valid.length ? samples.findIndex(s => s.harReal === minOD) : -1;
+  samples.forEach(s => { s.pellet = (!isNaN(minOD) && !isNaN(s.harReal) && s.harReal > 0) ? minOD * pelBase / s.harReal : NaN; });
+  return { volUL, odStart, odTarget, K, pelBase, n, abx, iptg, samples, minOD, minIdx };
+}
+// 入力→計算結果の表示を、全体を描き直さずに差し替えるための「キー→HTML」
+function cultureCells(b) {
+  const C = cultureCompute(b), o = {};
+  const warn = m => `<span class="cul-warn">⚠ ${esc(m)}</span>`;
+  const uL = v => isNaN(v) ? '—' : fmtNum(rUL(v));
+  const oD = v => isNaN(v) ? '—' : fmtNum(rOD(v));
+  const split = amt => { const k = Math.ceil(amt / 1400); return warn(`1.5 mL チューブに入らない。${k} 回に分けて遠心（1回 ${fmtNum(rUL(amt / k))} µL）`); };
+  const measWarn = m => m > 0.8 ? ' ' + warn('直線範囲外。希釈して測り直す') : (m > 0 && m < 0.05 ? ' ' + warn('値が小さすぎる。希釈倍率を下げる') : '');
+  C.abx.forEach((a, i) => { o[`abx${i}.per`] = uL(a.per); o[`abx${i}.tot`] = uL(a.tot); });
+  o['iptg.per'] = uL(C.iptg.per); o['iptg.tot'] = uL(C.iptg.tot);
+  C.samples.forEach((s, i) => {
+    o[`s${i}.preReal`] = oD(s.preReal) + measWarn(s.preMeas);
+    o[`s${i}.jikin`] = uL(s.jikin) + (!isNaN(s.jikin) && s.jikin > C.volUL * 0.05 ? ' ' + warn('前培養が薄い。前培養をやり直すか、追加培養する') : '');
+    o[`s${i}.indw`] = s.indOD ? measWarn(s.indOD).trim() : '';
+    o[`s${i}.before`] = uL(s.sampBefore) + (!isNaN(s.sampBefore) && s.sampBefore > 1400 ? ' ' + split(s.sampBefore) : '');
+    o[`s${i}.harReal`] = oD(s.harReal) + measWarn(s.harMeas);
+    o[`s${i}.after`] = uL(s.sampAfter) + (!isNaN(s.sampAfter) && s.sampAfter > 1400 ? ' ' + split(s.sampAfter) : '');
+    o[`s${i}.pellet`] = uL(s.pellet) + (!isNaN(s.pellet) && !isNaN(s.resid) && s.pellet > s.resid ? ' ' + warn('残量不足。ペレット基準体積を下げる') : '');
+    o[`s${i}.resid`] = uL(s.resid);
+    o[`s${i}.dbl2`] = isNaN(s.dbl2) ? '—' : fmtNum(Math.round(s.dbl2));
+    o[`s${i}.dblReg`] = isNaN(s.dblReg) ? '—' : fmtNum(Math.round(s.dblReg));
+    o[`s${i}.eta2`] = fmtHM(s.eta2);
+    o[`s${i}.etaReg`] = fmtHM(s.etaReg);
+  });
+  o._minIdx = C.minIdx;
+  o._graph = cultureGraphSvg(C);
+  return o;
+}
+// 片対数グラフ（縦軸 OD 対数・横軸 経過時間）。点・回帰直線・目標OD線との交点
+function cultureGraphSvg(C) {
+  const series = C.samples.map((s, i) => ({ s, i })).filter(x => x.s.pts.length >= 1);
+  if (!series.length) return '<div class="cul-nog">（時刻と OD を2点以上入れると、片対数グラフと到達予測が出ます）</div>';
+  const allT = []; series.forEach(x => x.s.pts.forEach(p => allT.push(p.t)));
+  series.forEach(x => { if (!isNaN(x.s.etaReg)) allT.push(x.s.etaReg); });
+  const t0 = Math.min(...allT), el = t => (t - t0) / 60;
+  const xMax = Math.max(0.5, ...allT.map(el)) * 1.05, odTarget = C.odTarget;
+  const odMax = Math.max(odTarget || 0, ...series.flatMap(x => x.s.pts.map(p => p.od)));
+  const yTop = Math.max(1, odMax * 1.3), yBot = 0.01;
+  const W = 480, H = 300, L = 46, R = 112, T = 12, B = 34, pw = W - L - R, ph = H - T - B;
+  const X = t => L + el(t) / xMax * pw, lg = v => Math.log10(v);
+  const Y = od => T + ph - (lg(Math.max(yBot, Math.min(yTop, od))) - lg(yBot)) / (lg(yTop) - lg(yBot)) * ph;
+  const yticks = [0.01, 0.02, 0.05, 0.1, 0.2, 0.5, 1, 2, 5, 10].filter(v => v >= yBot - 1e-9 && v <= yTop + 1e-9);
+  const xstep = xMax <= 4 ? 0.5 : xMax <= 10 ? 1 : 2;
+  let g = `<svg viewBox="0 0 ${W} ${H}" class="cul-svg" preserveAspectRatio="xMidYMid meet" role="img" aria-label="片対数グラフ">`;
+  g += `<rect x="${L}" y="${T}" width="${pw}" height="${ph}" fill="#fff" stroke="#999"/>`;
+  yticks.forEach(v => { const y = Y(v); g += `<line x1="${L}" y1="${y.toFixed(1)}" x2="${L + pw}" y2="${y.toFixed(1)}" stroke="#eee"/><text x="${L - 4}" y="${(y + 3).toFixed(1)}" text-anchor="end" class="cul-ax">${v}</text>`; });
+  for (let x = 0; x <= xMax + 1e-9; x += xstep) { const px = L + x / xMax * pw; g += `<line x1="${px.toFixed(1)}" y1="${T}" x2="${px.toFixed(1)}" y2="${T + ph}" stroke="#f3f3f3"/><text x="${px.toFixed(1)}" y="${T + ph + 14}" text-anchor="middle" class="cul-ax">${+x.toFixed(1)}</text>`; }
+  g += `<text x="${(L + pw / 2).toFixed(0)}" y="${H - 2}" text-anchor="middle" class="cul-axl">経過時間 (h)</text>`;
+  g += `<text transform="translate(12 ${(T + ph / 2).toFixed(0)}) rotate(-90)" text-anchor="middle" class="cul-axl">OD600（対数）</text>`;
+  if (odTarget > 0) { const y = Y(odTarget); g += `<line x1="${L}" y1="${y.toFixed(1)}" x2="${L + pw}" y2="${y.toFixed(1)}" stroke="#d00" stroke-dasharray="5 3"/><text x="${L + pw - 2}" y="${(y - 3).toFixed(1)}" text-anchor="end" class="cul-tgt">目標 OD ${odTarget}</text>`; }
+  series.forEach(({ s, i }) => {
+    const col = CULT_COLORS[i % CULT_COLORS.length];
+    if (s.pts.length >= 2) {
+      g += `<polyline points="${s.pts.map(p => `${X(p.t).toFixed(1)},${Y(p.od).toFixed(1)}`).join(' ')}" fill="none" stroke="${col}" stroke-width="1.6"/>`;
+      if (s.reg && !isNaN(s.etaReg)) {
+        const x1 = s.pts[s.pts.length - 1].t, x2 = s.etaReg, y1 = s.reg.slope * x1 + s.reg.intercept, y2 = s.reg.slope * x2 + s.reg.intercept;
+        g += `<line x1="${X(x1).toFixed(1)}" y1="${Y(2 ** y1).toFixed(1)}" x2="${X(x2).toFixed(1)}" y2="${Y(2 ** y2).toFixed(1)}" stroke="${col}" stroke-width="1.2" stroke-dasharray="4 3"/>`;
+        if (odTarget > 0 && x2 <= t0 + xMax * 60 + 1) g += `<circle cx="${X(x2).toFixed(1)}" cy="${Y(odTarget).toFixed(1)}" r="3.4" fill="#fff" stroke="${col}" stroke-width="1.5"/>`;
+      }
+    }
+    s.pts.forEach(p => { g += `<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.od).toFixed(1)}" r="2.6" fill="${col}"/>`; });
+    const ly = T + 10 + i * 15; g += `<line x1="${L + pw + 10}" y1="${ly}" x2="${L + pw + 26}" y2="${ly}" stroke="${col}" stroke-width="2"/><text x="${L + pw + 30}" y="${ly + 4}" class="cul-lg">${esc((s.name || '＃' + (i + 1)).slice(0, 9))}</text>`;
+  });
+  return g + '</svg>';
+}
+// 折りたたみの開閉を覚える（PCごと）
+const CUL_CLOSED = (() => { try { return new Set(JSON.parse(localStorage.getItem('jn_cul_closed') || '[]')); } catch (e) { return new Set(); } })();
+document.addEventListener('toggle', e => {
+  const d = e.target;
+  if (!d.classList || !d.classList.contains('cul-sec') || !d.dataset.k) return;
+  if (d.open) CUL_CLOSED.delete(d.dataset.k); else CUL_CLOSED.add(d.dataset.k);
+  try { localStorage.setItem('jn_cul_closed', JSON.stringify([...CUL_CLOSED])); } catch (e2) { /* 覚えられなくても使える */ }
+}, true);
+function renderCulture(b, bp, ctx) {
+  cultNorm(b);
+  const fill = ctx.mode === 'fill';
+  const cells = cultureCells(b);
+  const fx = s => inlineFmt(s, { ...ctx, mode: fill ? 'print' : ctx.mode });
+  const cin = (bind, val, ph, w, numeric) => `<input class="cin" data-bind="${bind}"${numeric === false ? '' : ' data-num="1"'} value="${esc(val ?? '')}" placeholder="${esc(ph || '')}" style="width:${w || '4em'}">`;
+  const cval = (val, w) => (val !== '' && val != null && !(typeof val === 'number' && isNaN(val))) ? `<span class="vf">${esc(val)}</span>` : `<span class="vf blank" style="min-width:${w || '2.6em'}">&nbsp;</span>`;
+  const mf = (bind, val, ph, w, numeric) => fill ? cin(bind, val, ph, w, numeric) : cval(val, w);
+  const co = key => `<span data-cout="${key}">${cells[key] || ''}</span>`;
+  const rc = i => cells._minIdx === i ? ' cul-min' : '';
+  const sec = (key, title, inner) => fill
+    ? `<details class="cul-sec" data-k="${key}" ${CUL_CLOSED.has(key) ? '' : 'open'}><summary>${esc(title)}</summary><div class="cul-secbody">${inner}</div></details>`
+    : `<div class="cul-sec"><div class="blk-h">【${esc(title)}】</div>${inner}</div>`;
+  const sn = (s, i) => fx(s.name || '＃' + (i + 1));
+  // --- 条件 ---
+  const condRows = [
+    ['本培養体積', `${mf(`${bp}.vol`, b.vol, '20', '4em')} mL`],
+    ['開始 OD', mf(`${bp}.od_start`, b.od_start, '0.05', '4em')],
+    ['目標 OD', mf(`${bp}.od_target`, b.od_target, '0.5', '4em')],
+    ['サンプリング定数 (OD×vol)', mf(`${bp}.samp_const`, b.samp_const, '900', '5em')],
+    ['ペレット基準体積', `${mf(`${bp}.pellet_base`, b.pellet_base, '15000', '6em')} µL`],
+    ['増殖条件', `${mf(`${bp}.gr_temp`, b.gr_temp, '37', '3.5em')} ℃ ／ ${mf(`${bp}.gr_rpm`, b.gr_rpm, '200', '4em')} rpm`],
+    ['誘導条件', `${mf(`${bp}.ind_temp`, b.ind_temp, '18', '3.5em')} ℃ ／ ${mf(`${bp}.ind_rpm`, b.ind_rpm, '160', '4em')} rpm ／ ${mf(`${bp}.ind_time`, b.ind_time, '15.5', '4em')} h`],
+    ['誘導剤 IPTG', `ストック ${mf(`${bp}.iptg_stock`, b.iptg_stock, '1', '3.5em')} M → 終濃度 ${mf(`${bp}.iptg_final`, b.iptg_final, '1', '3.5em')} mM`],
+  ];
+  const abxRows = b.abx.map((a, k) => fill
+    ? `<tr><td>${inp(`${bp}.abx.${k}.name`, a.name, '名称', '6em')}</td><td class="num">${cin(`${bp}.abx.${k}.stock`, a.stock, '', '4.5em')} mg/mL</td><td class="num">→ ${cin(`${bp}.abx.${k}.final`, a.final, '', '4.5em')} µg/mL</td><td><button type="button" class="small" data-fig="cul-abx-del" data-path="${bp}" data-k="${k}">×</button></td></tr>`
+    : `<tr><td>${fx(a.name)}</td><td class="num">${cval(a.stock)} mg/mL</td><td class="num">→ ${cval(a.final)} µg/mL</td></tr>`).join('');
+  const condBody = `<table class="grid cul-cond"><tbody>${condRows.map(([l, v]) => `<tr><td class="cul-cl">${l}</td><td>${v}</td></tr>`).join('')}
+      <tr><td class="cul-cl">抗生物質</td><td><table class="cul-abx"><tbody>${abxRows}</tbody></table>${fill ? `<button type="button" class="small" data-fig="cul-abx-add" data-path="${bp}">＋ 抗生物質を追加</button>` : ''}</td></tr></tbody></table>`;
+  // --- 仕込み（試薬調製・植菌量） ---
+  const nf = b.samples.length;
+  const rgRows = b.abx.map((a, k) => `<tr><td>${fx(a.name || '抗生物質')}</td><td class="num">${cval(a.final)} µg/mL</td><td class="num">${cval(a.stock)} mg/mL</td><td class="num">${co(`abx${k}.per`)}</td><td class="num">${co(`abx${k}.tot`)}</td></tr>`).join('')
+    + `<tr><td>IPTG</td><td class="num">${cval(b.iptg_final)} mM</td><td class="num">${cval(b.iptg_stock)} M</td><td class="num">${co('iptg.per')}</td><td class="num">${co('iptg.tot')}</td></tr>`;
+  const rgTable = `<table class="grid cul-t"><tr class="hr"><td>試薬</td><td>終濃度</td><td>ストック</td><td>1本<br>(µL)</td><td>全${nf}本<br>(µL)</td></tr>${rgRows}</table>`;
+  const jikinRows = b.samples.map((s, i) => `<tr data-crow="${i}" class="${rc(i)}"><td>${fill ? inp(`${bp}.samples.${i}.name`, s.name, '名前', '7em') : fx(s.name || '＃' + (i + 1))}</td>
+      <td class="num">${mf(`${bp}.samples.${i}.pre_meas`, s.pre_meas, '測定', '4em')}</td><td class="num">× ${mf(`${bp}.samples.${i}.pre_dil`, s.pre_dil, '', '4em')}</td>
+      <td class="num" data-cout="s${i}.preReal">${cells[`s${i}.preReal`] || ''}</td><td class="num" data-cout="s${i}.jikin">${cells[`s${i}.jikin`] || ''}</td>${fill ? `<td><button type="button" class="small" data-fig="cul-samp-del" data-path="${bp}" data-k="${i}">×</button></td>` : ''}</tr>`).join('');
+  const jikinTable = `<table class="grid cul-t"><tr class="hr"><td>サンプル</td><td>前培養<br>測定OD</td><td>希釈</td><td>実OD</td><td>植菌量<br>(µL)</td>${fill ? '<td></td>' : ''}</tr>${jikinRows}${fill ? `<tr class="cul-addrow"><td colspan="6"><button type="button" class="small" data-fig="cul-samp-add" data-path="${bp}">＋ サンプルを追加</button></td></tr>` : ''}</table>`;
+  // --- 培養中（倍加時間・到達予測・グラフ） ---
+  const cultArr = b.samples.map((s, i) => {
+    const tpRows = s.tps.map((tp, k) => `<tr><td class="num">${mf(`${bp}.samples.${i}.tps.${k}.time`, tp.time, '9:30', '4.5em', false)}</td><td class="num">${mf(`${bp}.samples.${i}.tps.${k}.od`, tp.od, 'OD', '4em')}</td>${fill ? `<td><button type="button" class="small" data-fig="cul-tp-del" data-path="${bp}" data-si="${i}" data-k="${k}">×</button></td>` : ''}</tr>`).join('');
+    return `<div class="cul-cult${rc(i)}" data-crow="${i}"><div class="cul-cult-h">${sn(s, i)}</div>
+      <table class="grid cul-tp"><tr class="hr"><td>時刻</td><td>OD</td>${fill ? '<td></td>' : ''}</tr>${tpRows}${fill ? `<tr class="cul-addrow"><td colspan="3"><button type="button" class="small" data-fig="cul-tp-add" data-path="${bp}" data-si="${i}">＋ 時刻・OD</button></td></tr>` : ''}</table>
+      <div class="cul-dbl">倍加時間　直近2点 <b data-cout="s${i}.dbl2">${cells[`s${i}.dbl2`]}</b> min ／ 最小二乗 <b data-cout="s${i}.dblReg">${cells[`s${i}.dblReg`]}</b> min<br>
+        到達予測（OD ${esc(String(b.od_target))}）　直近2点 <b data-cout="s${i}.eta2">${cells[`s${i}.eta2`]}</b> ／ 最小二乗 <b data-cout="s${i}.etaReg">${cells[`s${i}.etaReg`]}</b></div></div>`;
+  });
+  const cultHtml = cultArr.join('');
+  const graphBox = `<div class="cul-graph" data-cout="_graph">${cells._graph || ''}</div>`;
+  // --- 誘導・回収 ---
+  const indRows = b.samples.map((s, i) => `<tr data-crow="${i}" class="${rc(i)}"><td>${sn(s, i)}</td><td class="num">${mf(`${bp}.samples.${i}.ind_od`, s.ind_od, 'OD', '4em')} <span data-cout="s${i}.indw">${cells[`s${i}.indw`] || ''}</span></td><td class="num" data-cout="s${i}.before">${cells[`s${i}.before`] || ''}</td></tr>`).join('');
+  const indTable = `<table class="grid cul-t"><tr class="hr"><td>サンプル</td><td>誘導時OD</td><td>採取量(µL)</td></tr>${indRows}</table>`;
+  const harRows = b.samples.map((s, i) => `<tr data-crow="${i}" class="${rc(i)}"><td>${sn(s, i)}</td>
+      <td class="num">${mf(`${bp}.samples.${i}.har_meas`, s.har_meas, '測定', '4em')}</td><td class="num">× ${mf(`${bp}.samples.${i}.har_dil`, s.har_dil, '', '4em')}</td>
+      <td class="num" data-cout="s${i}.harReal">${cells[`s${i}.harReal`] || ''}</td><td class="num" data-cout="s${i}.after">${cells[`s${i}.after`] || ''}</td>
+      <td class="num" data-cout="s${i}.pellet">${cells[`s${i}.pellet`] || ''}</td><td class="num" data-cout="s${i}.resid">${cells[`s${i}.resid`] || ''}</td></tr>`).join('');
+  const harTable = `<table class="grid cul-t"><tr class="hr"><td>サンプル</td><td>回収<br>測定OD</td><td>希釈</td><td>実OD</td><td>採取量<br>(µL)</td><td>ペレット<br>用(µL)</td><td>残存<br>(µL)</td></tr>${harRows}</table>`;
+  const formulas = `<div class="cul-formulas"><b>計算式</b>　実OD＝測定値×希釈倍率　｜　植菌量(µL)＝本培養体積×開始OD÷前培養の実OD　｜　倍加時間(min)＝Δt÷log₂(OD₂÷OD₁)　｜　到達予測＝直近時刻＋倍加時間×log₂(目標OD÷直近OD)　｜　サンプリング量(µL)＝サンプリング定数÷実OD　｜　ペレット用体積(µL)＝(最小OD×ペレット基準体積)÷各OD　｜　残存体積(µL)＝本培養体積−誘導前−誘導後</div>`;
+  if (fill) {
+    // 入力画面：折りたためる4ブロック（live再計算のため .cul でまとめる）
+    return `<div class="cul" data-culbp="${bp}">
+      ${sec('cond', '条件', condBody)}
+      ${sec('setup', '仕込み（植菌量・試薬）', `<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}<div class="cul-sub">植菌量</div>${jikinTable}`)}
+      ${sec('grow', '培養中（倍加時間・到達予測）', cultHtml + graphBox)}
+      ${sec('harv', '誘導・回収', `<div class="cul-sub">誘導前サンプリング</div>${indTable}<div class="cul-sub">回収・ペレット</div>${harTable}`)}
+      ${formulas}</div>`;
+  }
+  // 印刷・印刷イメージ：ページ送りできるよう、仕様の印刷順に「.keep」の小片を平らに並べる
+  const K = h => `<div class="keep cul-k">${h}</div>`;
+  return [
+    K(`<div class="cul-sub">条件一覧</div>${condBody}`),
+    K(`<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}`),
+    K(`<div class="cul-sub">サンプル別 植菌量</div>${jikinTable}`),
+    ...cultArr.map((h, i) => K(`${i === 0 ? '<div class="cul-sub">培養記録・倍加時間・到達予測</div>' : ''}${h}`)),
+    K(`<div class="cul-sub">増殖曲線（片対数）</div>${graphBox}`),
+    K(`<div class="cul-sub">誘導前サンプリング</div>${indTable}`),
+    K(`<div class="cul-sub">回収・ペレット</div>${harTable}`),
+    K(formulas),
+  ].join('');
+}
+function cultureEdHtml(b, bp) {
+  return `<div class="muted" style="margin-bottom:6px">条件の既定値と、サンプルの行を用意します（実測値は「記録を書く」で入力し、植菌量などが自動計算されます）。各ブロックは見出しをクリックで折りたためます。</div>${renderCulture(b, bp, { mode: 'fill', chem: true })}`;
+}
+function refreshCulture(root, doc, t) {
+  const w = t.closest && t.closest('[data-culbp]');
+  if (!w) return;
+  const b = getPath(doc, w.dataset.culbp);
+  if (!b) return;
+  const cells = cultureCells(b);
+  w.querySelectorAll('[data-cout]').forEach(el => { const k = el.dataset.cout; if (k in cells) el.innerHTML = cells[k]; });
+  w.querySelectorAll('[data-crow]').forEach(el => el.classList.toggle('cul-min', +el.dataset.crow === cells._minIdx));
+}
+
+// ============================================================
 // ブロック編集画面（プロトコル編集・記録の「全体を編集」で共用）
 // ============================================================
 const BLOCK_TYPES = {
-  heading: '見出し', steps: '操作手順（↓自動）', text: '文章', materials: '試薬と量（自動計算）', mastermix: 'Master mix', table: '表', pcr: 'PCR条件', image: '画像', tubes: 'チューブ配置図', gel: '泳動画像（レーン名）', dilution: '鋳型DNA・段階希釈', gibson: 'Gibson', pagebreak: '改ページ',
+  heading: '見出し', steps: '操作手順（↓自動）', text: '文章', materials: '試薬と量（自動計算）', mastermix: 'Master mix', table: '表', pcr: 'PCR条件', image: '画像', tubes: 'チューブ配置図', gel: '泳動画像（レーン名）', dilution: '鋳型DNA・段階希釈', gibson: 'Gibson', culture: '本培養（OD計算）', pagebreak: '改ページ',
 };
 // ブロックの種類のまとまり（追加メニューの並び）と、色分け
 const BLOCK_GROUPS = [
   ['文字', ['heading', 'text', 'steps']],
-  ['試薬・条件', ['materials', 'mastermix', 'pcr', 'dilution', 'gibson']],
+  ['試薬・条件', ['materials', 'mastermix', 'pcr', 'dilution', 'gibson', 'culture']],
   ['図・表', ['table', 'image', 'tubes', 'gel']],
   ['その他', ['pagebreak']],
 ];
@@ -1562,7 +1791,7 @@ const BLOCK_CAT = {};
 BLOCK_GROUPS.forEach(([, ks], gi) => ks.forEach(k => { BLOCK_CAT[k] = gi; }));
 const BLOCK_DESC = {
   heading: '【準備】のような見出し', text: '説明・試薬と量などを自由に書く', steps: '1行ごとに下向きの矢印でつなぐ手順',
-  materials: '試薬と量。作る量を変えると自動で計算', mastermix: '反応数と1反応の量から、まとめて作る量を計算（ピペッティング表）', pcr: 'PCR の温度・時間・サイクル', dilution: '鋳型DNA・段階希釈の表', gibson: 'Gibson Assembly の量の計算',
+  materials: '試薬と量。作る量を変えると自動で計算', mastermix: '反応数と1反応の量から、まとめて作る量を計算（ピペッティング表）', pcr: 'PCR の温度・時間・サイクル', dilution: '鋳型DNA・段階希釈の表', gibson: 'Gibson Assembly の量の計算', culture: '大腸菌の本培養〜IPTG誘導〜回収。OD から植菌量・採取量・ペレット量を自動計算',
   table: '自由な表', image: '画像を貼る', tubes: 'チューブの並びの図', gel: '電気泳動の画像とレーン名', pagebreak: 'ここで次のページへ',
 };
 function addMenuHtml(at, first) {
@@ -1589,6 +1818,7 @@ function newBlock(type) {
     case 'pagebreak': return { type };
     case 'gibson': return { type, label: 'Gibson assembly', note: '', mult: '1', water: 'stMilliQ', pmin: '0.2', mm_show: true, mm: DEFAULT_GIB_MM(), t5: { show: true }, sets: [gibNewSet()] };
     case 'mastermix': return mmNewBlock();
+    case 'culture': return cultNorm({ type: 'culture' });
     case 'dilution': return { type, label: '鋳型DNA', name: '', conc: '', conc_unit: 'ng/uL', per_rxn: '1', factor: '10', make: '100', diluent: '1/10TE', marks: 'circle', show_stock: true, rows: Array.from({ length: 5 }, () => ({ f: '', note: '' })) };
     case 'tubes': return { type, label: '8連チューブ', count: 8, strip: true, legend: true, tubes: Array.from({ length: 8 }, (_, k) => ({ mark: String(k + 1), name: '', kind: 's', vol: '' })) };
     case 'gel': return { type, label: '電気泳動', note: '', gel_show: true, gel_size: 'small', gel_big: 2, gel: clone(DEFAULT_GEL_RECIPE), mix_label: '泳動サンプル（1レーンあたり）', mix_show: true, mix: clone(DEFAULT_GEL_MIX), src: '', nw: 0, nh: 0, width: 80, crop: { t: 0, b: 0, l: 0, r: 0 }, rot: 0, zoom: 100, flipx: false, flipy: false, bright: 100, contrast: 100, count: 8, unit: '(bp)', markers: [], lanes: Array.from({ length: 8 }, (_, k) => ({ mark: k === 0 ? 'M' : String(k), name: '', x: (k + 0.5) / 8 })) };
@@ -1942,6 +2172,7 @@ function blockEditorHtml(b, i, n) {
     case 'dilution': body = dilEdHtml(b, bp); break;
     case 'mastermix': body = mmEdHtml(b, bp); break;
     case 'gibson': body = gibEdHtml(b, bp); break;
+    case 'culture': body = cultureEdHtml(b, bp); break;
     case 'image':
       body = `<div class="imgdrop" data-imgdrop="${i}">${b.src ? `<img src="${b.src}" alt="">` : ''}<span>ここに画像をドラッグ＆ドロップ（TIFF・PNG・JPEG など）</span></div>
         <div class="row"><input type="file" accept="image/*,.tif,.tiff" data-act="img" data-i="${i}"> 幅 ${inp(bp + '.width', b.width, '100', '50px')} %
@@ -1997,6 +2228,7 @@ function mountEditor(el, doc, onChange, { withMeta = true, onTags = null } = {})
     if (e.type === 'change' && t.dataset.mmkind) mmRestTop(getPath(doc, t.dataset.bind.replace(/\.\d+\.kind$/, '')));
     refreshDil(el, doc, t);
     refreshMM(el, doc, t);
+    refreshCulture(el, doc, t);
     if (t.dataset.bind === 'kana' && e.type === 'input') doc.kana_manual = !!t.value.trim();   // 自分で直したら自動で上書きしない（空にすると自動に戻る）
     if (t.dataset.live) { refreshGelPreview(el, doc, t); bindGelDrag(el, doc, () => { render(); onChange(); }); }
     if (e.type === 'change' && (t.tagName === 'SELECT' || t.dataset.resize || t.dataset.live || t.dataset.rerender)) render();
@@ -2885,6 +3117,12 @@ function figAction(doc, t) {
     case 'gmm-add': (b.mm = b.mm || DEFAULT_GIB_MM()).rows.push({ name: '', kind: 'calc', per1: '', unit: 'uL', note: '' }); return true;
     case 'gmm-del': b.mm.rows.splice(+t.dataset.k, 1); return true;
     case 'gmm-reset': b.mm = DEFAULT_GIB_MM(); return true;
+    case 'cul-samp-add': cultNorm(b); b.samples.push(cultNewSample('サンプル' + (b.samples.length + 1))); return true;
+    case 'cul-samp-del': b.samples.splice(+t.dataset.k, 1); if (!b.samples.length) b.samples.push(cultNewSample('サンプル1')); return true;
+    case 'cul-tp-add': b.samples[+t.dataset.si].tps.push({ time: '', od: '' }); return true;
+    case 'cul-tp-del': { const s = b.samples[+t.dataset.si]; s.tps.splice(+t.dataset.k, 1); if (!s.tps.length) s.tps.push({ time: '', od: '' }); return true; }
+    case 'cul-abx-add': cultNorm(b); b.abx.push({ name: '', stock: '', final: '' }); return true;
+    case 'cul-abx-del': b.abx.splice(+t.dataset.k, 1); return true;
     case 'mk-del': b.markers.splice(+t.dataset.k, 1); return true;
     case 'arr-add': (b.arrows = b.arrows || []).push({ x: 60, y: 45, dir: 'left', label: '' }); return true;
     case 'arr-del': b.arrows.splice(+t.dataset.k, 1); return true;
@@ -4072,6 +4310,7 @@ function recordEditor(rec, id, base) {
     if (tab === 'fill' && t.dataset.bind) {
       applyBind(doc, t); dirty = true; upd();
       refreshDil(body, doc, t);
+      refreshCulture(body, doc, t);
       if (t.dataset.live) { refreshGelPreview(body, doc, t); bindGelDrag(body, doc, () => { dirty = true; drawFill(); }); }
       return;
     }

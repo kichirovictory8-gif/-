@@ -1695,6 +1695,18 @@ function renderCulture(b, bp, ctx) {
     ? `<details class="cul-sec" data-k="${key}" ${CUL_CLOSED.has(key) ? '' : 'open'}><summary>${esc(title)}</summary><div class="cul-secbody">${inner}</div></details>`
     : `<div class="cul-sec"><div class="blk-h">【${esc(title)}】</div>${inner}</div>`;
   const sn = (s, i) => fx(s.name || '＃' + (i + 1));
+  // 計算式の表示部品：割り算は分子／分母の2段（分数）で見せ、枠で囲む
+  const cfrac = (nu, de) => `<span class="cul-frac"><span class="cfn">${nu}</span><span class="cfd">${de}</span></span>`;
+  const clog = (nu, de) => `log<sub>2</sub><span class="cul-par">(</span>${cfrac(nu, de)}<span class="cul-par">)</span>`;
+  const f1 = s => `<span class="cul-f1">${s}</span>`;
+  const fbox = inner => `<div class="cul-fbox"><span class="cul-fbox-t">計算式</span>${inner}</div>`;
+  const FB = {
+    rg: fbox(f1(`1本の量 ＝ ${cfrac('終濃度 × 本培養体積', 'ストック濃度')}`)),
+    jikin: fbox(f1('実OD ＝ 測定値 × 希釈倍率') + f1(`植菌量 ＝ ${cfrac('本培養体積 × 開始OD', '前培養の実OD')}`)),
+    grow: fbox(f1(`倍加時間 ＝ ${cfrac('Δt', clog('OD₂', 'OD₁'))}`) + f1(`到達予測 ＝ 直近時刻 ＋ 倍加時間 × ${clog('目標OD', '直近OD')}`)),
+    ind: fbox(f1(`採取量 ＝ ${cfrac('サンプリング定数', '誘導時の実OD')}`)),
+    har: fbox(f1(`実OD ＝ 測定値 × 希釈倍率`) + f1(`採取量 ＝ ${cfrac('サンプリング定数', '実OD')}`) + f1(`ペレット用 ＝ ${cfrac('最小OD × ペレット基準体積', '各サンプルの実OD')}`) + f1('残存 ＝ 本培養体積 − 誘導前採取 − 誘導後採取')),
+  };
   // --- 条件 ---
   const condRows = [
     ['本培養体積', `${mf(`${bp}.vol`, b.vol, '20', '4em')} mL`],
@@ -1738,27 +1750,25 @@ function renderCulture(b, bp, ctx) {
       <td class="num" data-cout="s${i}.harReal">${cells[`s${i}.harReal`] || ''}</td><td class="num" data-cout="s${i}.after">${cells[`s${i}.after`] || ''}</td>
       <td class="num" data-cout="s${i}.pellet">${cells[`s${i}.pellet`] || ''}</td><td class="num" data-cout="s${i}.resid">${cells[`s${i}.resid`] || ''}</td></tr>`).join('');
   const harTable = `<table class="grid cul-t"><tr class="hr"><td>サンプル</td><td>回収<br>測定OD</td><td>希釈</td><td>実OD</td><td>採取量<br>(µL)</td><td>ペレット<br>用(µL)</td><td>残存<br>(µL)</td></tr>${harRows}</table>`;
-  const formulas = `<div class="cul-formulas"><b>計算式</b>　実OD＝測定値×希釈倍率　｜　植菌量(µL)＝本培養体積×開始OD÷前培養の実OD　｜　倍加時間(min)＝Δt÷log₂(OD₂÷OD₁)　｜　到達予測＝直近時刻＋倍加時間×log₂(目標OD÷直近OD)　｜　サンプリング量(µL)＝サンプリング定数÷実OD　｜　ペレット用体積(µL)＝(最小OD×ペレット基準体積)÷各OD　｜　残存体積(µL)＝本培養体積−誘導前−誘導後</div>`;
   if (fill) {
-    // 入力画面：折りたためる4ブロック（live再計算のため .cul でまとめる）
+    // 入力画面：折りたためる4ブロック（live再計算のため .cul でまとめる）。計算式は各箇所の横に枠で表示
     return `<div class="cul" data-culbp="${bp}">
       ${sec('cond', '条件', condBody)}
-      ${sec('setup', '仕込み（植菌量・試薬）', `<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}<div class="cul-sub">植菌量</div>${jikinTable}`)}
-      ${sec('grow', '培養中（倍加時間・到達予測）', cultHtml + graphBox)}
-      ${sec('harv', '誘導・回収', `<div class="cul-sub">誘導前サンプリング</div>${indTable}<div class="cul-sub">回収・ペレット</div>${harTable}`)}
-      ${formulas}</div>`;
+      ${sec('setup', '仕込み（植菌量・試薬）', `<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}${FB.rg}<div class="cul-sub">植菌量</div>${jikinTable}${FB.jikin}`)}
+      ${sec('grow', '培養中（倍加時間・到達予測）', FB.grow + cultHtml + graphBox)}
+      ${sec('harv', '誘導・回収', `<div class="cul-sub">誘導前サンプリング</div>${indTable}${FB.ind}<div class="cul-sub">回収・ペレット</div>${harTable}${FB.har}`)}
+    </div>`;
   }
-  // 印刷・印刷イメージ：ページ送りできるよう、仕様の印刷順に「.keep」の小片を平らに並べる
+  // 印刷・印刷イメージ：ページ送りできるよう、仕様の印刷順に「.keep」の小片を平らに並べる。計算式は該当箇所の横に枠で併記
   const K = h => `<div class="keep cul-k">${h}</div>`;
   return [
     K(`<div class="cul-sub">条件一覧</div>${condBody}`),
-    K(`<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}`),
-    K(`<div class="cul-sub">サンプル別 植菌量</div>${jikinTable}`),
-    ...cultArr.map((h, i) => K(`${i === 0 ? '<div class="cul-sub">培養記録・倍加時間・到達予測</div>' : ''}${h}`)),
+    K(`<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}${FB.rg}`),
+    K(`<div class="cul-sub">サンプル別 植菌量</div>${jikinTable}${FB.jikin}`),
+    ...cultArr.map((h, i) => K(`${i === 0 ? '<div class="cul-sub">培養記録・倍加時間・到達予測</div>' + FB.grow : ''}${h}`)),
     K(`<div class="cul-sub">増殖曲線（片対数）</div>${graphBox}`),
-    K(`<div class="cul-sub">誘導前サンプリング</div>${indTable}`),
-    K(`<div class="cul-sub">回収・ペレット</div>${harTable}`),
-    K(formulas),
+    K(`<div class="cul-sub">誘導前サンプリング</div>${indTable}${FB.ind}`),
+    K(`<div class="cul-sub">回収・ペレット</div>${harTable}${FB.har}`),
   ].join('');
 }
 function cultureEdHtml(b, bp) {

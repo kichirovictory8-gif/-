@@ -1552,7 +1552,7 @@ function openTaigen(text, onApply) {
 //   入力した実測値と、そこから出た計算結果の両方を印刷に残す（後から理由を追えるように）。
 // ============================================================
 const CULT_DEF = {
-  vol: 20, od_start: 0.05, od_target: 0.5, samp_const: 900, pellet_base: 15000,
+  vol: 20, od_start: 0.05, od_target: 0.5,
   iptg_stock: 1, iptg_final: 1, ind_temp: 18, ind_rpm: 160, ind_time: 15.5, gr_temp: 37, gr_rpm: 200,
 };
 const CULT_ABX_DEF = [{ name: 'Amp', stock: 100, final: 100 }, { name: 'Cm', stock: 12.5, final: 12.5 }];
@@ -1574,9 +1574,10 @@ const rOD = v => isNaN(v) ? NaN : Math.round(v * 1000) / 1000; // OD は小数3�
 function parseHM(s) { const m = String(s || '').trim().match(/^(\d{1,2})[:：](\d{1,2})$/); if (!m) return NaN; const h = +m[1], mi = +m[2]; if (mi > 59) return NaN; return h * 60 + mi; }
 function fmtHM(min) { if (isNaN(min)) return '—'; min = Math.round(min); const d = Math.floor(min / 1440); const r = ((min % 1440) + 1440) % 1440; const t = `${Math.floor(r / 60)}:${String(r % 60).padStart(2, '0')}`; return d <= 0 ? t : (d === 1 ? `翌 ${t}` : `+${d}日 ${t}`); }
 
+const CULT_K = 900;   // サンプリング定数（OD×体積）：誘導前・誘導後とも 900 で固定
 function cultureCompute(b) {
   cultNorm(b);
-  const volUL = num(b.vol) * 1000, odStart = num(b.od_start), odTarget = num(b.od_target), K = num(b.samp_const), pelBase = num(b.pellet_base);
+  const volUL = num(b.vol) * 1000, odStart = num(b.od_start), odTarget = num(b.od_target), K = CULT_K;
   const n = b.samples.length;
   const abx = b.abx.map(a => { const per = num(a.final) * num(b.vol) / num(a.stock); return { name: a.name, stock: a.stock, final: a.final, per, tot: per * n }; });
   const iptgPer = num(b.iptg_final) * num(b.vol) / num(b.iptg_stock);
@@ -1605,8 +1606,12 @@ function cultureCompute(b) {
   const valid = samples.filter(s => !isNaN(s.harReal) && s.harReal > 0);
   const minOD = valid.length ? Math.min(...valid.map(s => s.harReal)) : NaN;
   const minIdx = valid.length ? samples.findIndex(s => s.harReal === minOD) : -1;
-  samples.forEach(s => { s.pellet = (!isNaN(minOD) && !isNaN(s.harReal) && s.harReal > 0) ? minOD * pelBase / s.harReal : NaN; });
-  return { volUL, odStart, odTarget, K, pelBase, n, abx, iptg, samples, minOD, minIdx };
+  // ペレット：誘導後ODが最小のサンプルに合わせる。そのサンプルの残存体積を使い切り、
+  //   ほかは同じ菌量になるよう少なめにする。回収定数＝最小OD×（最小ODサンプルの残存体積）。
+  const minResid = minIdx >= 0 ? samples[minIdx].resid : NaN;
+  const pelConst = (!isNaN(minOD) && !isNaN(minResid)) ? minOD * minResid : NaN;
+  samples.forEach(s => { s.pellet = (!isNaN(pelConst) && !isNaN(s.harReal) && s.harReal > 0) ? pelConst / s.harReal : NaN; });
+  return { volUL, odStart, odTarget, K, n, abx, iptg, samples, minOD, minIdx, minResid, pelConst };
 }
 // 入力→計算結果の表示を、全体を描き直さずに差し替えるための「キー→HTML」
 function cultureCells(b) {
@@ -1625,7 +1630,7 @@ function cultureCells(b) {
     o[`s${i}.before`] = uL(s.sampBefore) + (!isNaN(s.sampBefore) && s.sampBefore > 1400 ? ' ' + split(s.sampBefore) : '');
     o[`s${i}.harReal`] = oD(s.harReal) + measWarn(s.harMeas);
     o[`s${i}.after`] = uL(s.sampAfter) + (!isNaN(s.sampAfter) && s.sampAfter > 1400 ? ' ' + split(s.sampAfter) : '');
-    o[`s${i}.pellet`] = uL(s.pellet) + (!isNaN(s.pellet) && !isNaN(s.resid) && s.pellet > s.resid ? ' ' + warn('残量不足。ペレット基準体積を下げる') : '');
+    o[`s${i}.pellet`] = uL(s.pellet) + (!isNaN(s.pellet) && !isNaN(s.resid) && s.pellet > s.resid ? ' ' + warn('残量不足。誘導前後の採取量を減らすか、このサンプルは残り全量で回収') : '');
     o[`s${i}.resid`] = uL(s.resid);
     o[`s${i}.dbl2`] = isNaN(s.dbl2) ? '—' : fmtNum(Math.round(s.dbl2));
     o[`s${i}.dblReg`] = isNaN(s.dblReg) ? '—' : fmtNum(Math.round(s.dblReg));
@@ -1633,6 +1638,10 @@ function cultureCells(b) {
     o[`s${i}.etaReg`] = fmtHM(s.etaReg);
   });
   o._minIdx = C.minIdx;
+  if (C.minIdx >= 0 && !isNaN(C.minResid)) {
+    const mn = b.samples[C.minIdx].name || '＃' + (C.minIdx + 1);
+    o._pelref = `ペレット基準：誘導後ODが最小の「${esc(mn)}」（OD ${oD(C.minOD)}）の残存体積 ${uL(C.minResid)} µL を使い切り、ほかはそれに合わせる`;
+  } else o._pelref = 'ペレット基準：回収時ODを入れると、誘導後ODが最小のサンプルの残存体積に合わせて自動で決まります';
   o._graph = cultureGraphSvg(C);
   return o;
 }
@@ -1689,7 +1698,6 @@ function renderCulture(b, bp, ctx) {
   const cin = (bind, val, ph, w, numeric) => `<input class="cin" data-bind="${bind}"${numeric === false ? '' : ' data-num="1"'} value="${esc(val ?? '')}" placeholder="${esc(ph || '')}" style="width:${w || '4em'}">`;
   const cval = (val, w) => (val !== '' && val != null && !(typeof val === 'number' && isNaN(val))) ? `<span class="vf">${esc(val)}</span>` : `<span class="vf blank" style="min-width:${w || '2.6em'}">&nbsp;</span>`;
   const mf = (bind, val, ph, w, numeric) => fill ? cin(bind, val, ph, w, numeric) : cval(val, w);
-  const co = key => `<span data-cout="${key}">${cells[key] || ''}</span>`;
   const rc = i => cells._minIdx === i ? ' cul-min' : '';
   const sec = (key, title, inner) => fill
     ? `<details class="cul-sec" data-k="${key}" ${CUL_CLOSED.has(key) ? '' : 'open'}><summary>${esc(title)}</summary><div class="cul-secbody">${inner}</div></details>`
@@ -1701,19 +1709,18 @@ function renderCulture(b, bp, ctx) {
   const f1 = s => `<span class="cul-f1">${s}</span>`;
   const fbox = inner => `<div class="cul-fbox"><span class="cul-fbox-t">計算式</span>${inner}</div>`;
   const FB = {
-    rg: fbox(f1(`1本の量 ＝ ${cfrac('終濃度 × 本培養体積', 'ストック濃度')}`)),
     jikin: fbox(f1('実OD ＝ 測定値 × 希釈倍率') + f1(`植菌量 ＝ ${cfrac('本培養体積 × 開始OD', '前培養の実OD')}`)),
     grow: fbox(f1(`倍加時間 ＝ ${cfrac('Δt', clog('OD₂', 'OD₁'))}`) + f1(`到達予測 ＝ 直近時刻 ＋ 倍加時間 × ${clog('目標OD', '直近OD')}`)),
-    ind: fbox(f1(`採取量 ＝ ${cfrac('サンプリング定数', '誘導時の実OD')}`)),
-    har: fbox(f1(`実OD ＝ 測定値 × 希釈倍率`) + f1(`採取量 ＝ ${cfrac('サンプリング定数', '実OD')}`) + f1(`ペレット用 ＝ ${cfrac('最小OD × ペレット基準体積', '各サンプルの実OD')}`) + f1('残存 ＝ 本培養体積 − 誘導前採取 − 誘導後採取')),
+    ind: fbox(f1(`採取量 ＝ ${cfrac('900（固定）', '誘導時の実OD')}`)),
+    har: fbox(f1(`実OD ＝ 測定値 × 希釈倍率`) + f1(`採取量 ＝ ${cfrac('900（固定）', '実OD')}`) + f1(`ペレット用 ＝ ${cfrac('最小OD × 最小ODサンプルの残存体積', '各サンプルの実OD')}`) + f1('残存 ＝ 本培養体積 − 誘導前採取 − 誘導後採取')),
   };
   // --- 条件 ---
   const condRows = [
     ['本培養体積', `${mf(`${bp}.vol`, b.vol, '20', '4em')} mL`],
     ['開始 OD', mf(`${bp}.od_start`, b.od_start, '0.05', '4em')],
     ['目標 OD', mf(`${bp}.od_target`, b.od_target, '0.5', '4em')],
-    ['サンプリング定数 (OD×vol)', mf(`${bp}.samp_const`, b.samp_const, '900', '5em')],
-    ['ペレット基準体積', `${mf(`${bp}.pellet_base`, b.pellet_base, '15000', '6em')} µL`],
+    ['サンプリング定数 (OD×vol)', '<b>900</b>（誘導前・誘導後とも固定）'],
+    ['ペレット回収の基準', '誘導後ODが最小のサンプルの<b>残存体積</b>に合わせる（自動）'],
     ['増殖条件', `${mf(`${bp}.gr_temp`, b.gr_temp, '37', '3.5em')} ℃ ／ ${mf(`${bp}.gr_rpm`, b.gr_rpm, '200', '4em')} rpm`],
     ['誘導条件', `${mf(`${bp}.ind_temp`, b.ind_temp, '18', '3.5em')} ℃ ／ ${mf(`${bp}.ind_rpm`, b.ind_rpm, '160', '4em')} rpm ／ ${mf(`${bp}.ind_time`, b.ind_time, '15.5', '4em')} h`],
     ['誘導剤 IPTG', `ストック ${mf(`${bp}.iptg_stock`, b.iptg_stock, '1', '3.5em')} M → 終濃度 ${mf(`${bp}.iptg_final`, b.iptg_final, '1', '3.5em')} mM`],
@@ -1723,11 +1730,7 @@ function renderCulture(b, bp, ctx) {
     : `<tr><td>${fx(a.name)}</td><td class="num">${cval(a.stock)} mg/mL</td><td class="num">→ ${cval(a.final)} µg/mL</td></tr>`).join('');
   const condBody = `<table class="grid cul-cond"><tbody>${condRows.map(([l, v]) => `<tr><td class="cul-cl">${l}</td><td>${v}</td></tr>`).join('')}
       <tr><td class="cul-cl">抗生物質</td><td><table class="cul-abx"><tbody>${abxRows}</tbody></table>${fill ? `<button type="button" class="small" data-fig="cul-abx-add" data-path="${bp}">＋ 抗生物質を追加</button>` : ''}</td></tr></tbody></table>`;
-  // --- 仕込み（試薬調製・植菌量） ---
-  const nf = b.samples.length;
-  const rgRows = b.abx.map((a, k) => `<tr><td>${fx(a.name || '抗生物質')}</td><td class="num">${cval(a.final)} µg/mL</td><td class="num">${cval(a.stock)} mg/mL</td><td class="num">${co(`abx${k}.per`)}</td><td class="num">${co(`abx${k}.tot`)}</td></tr>`).join('')
-    + `<tr><td>IPTG</td><td class="num">${cval(b.iptg_final)} mM</td><td class="num">${cval(b.iptg_stock)} M</td><td class="num">${co('iptg.per')}</td><td class="num">${co('iptg.tot')}</td></tr>`;
-  const rgTable = `<table class="grid cul-t"><tr class="hr"><td>試薬</td><td>終濃度</td><td>ストック</td><td>1本<br>(µL)</td><td>全${nf}本<br>(µL)</td></tr>${rgRows}</table>`;
+  // --- 仕込み（植菌量） ---
   const jikinRows = b.samples.map((s, i) => `<tr data-crow="${i}" class="${rc(i)}"><td>${fill ? inp(`${bp}.samples.${i}.name`, s.name, '名前', '7em') : fx(s.name || '＃' + (i + 1))}</td>
       <td class="num">${mf(`${bp}.samples.${i}.pre_meas`, s.pre_meas, '測定', '4em')}</td><td class="num">× ${mf(`${bp}.samples.${i}.pre_dil`, s.pre_dil, '', '4em')}</td>
       <td class="num" data-cout="s${i}.preReal">${cells[`s${i}.preReal`] || ''}</td><td class="num" data-cout="s${i}.jikin">${cells[`s${i}.jikin`] || ''}</td>${fill ? `<td><button type="button" class="small" data-fig="cul-samp-del" data-path="${bp}" data-k="${i}">×</button></td>` : ''}</tr>`).join('');
@@ -1750,25 +1753,25 @@ function renderCulture(b, bp, ctx) {
       <td class="num" data-cout="s${i}.harReal">${cells[`s${i}.harReal`] || ''}</td><td class="num" data-cout="s${i}.after">${cells[`s${i}.after`] || ''}</td>
       <td class="num" data-cout="s${i}.pellet">${cells[`s${i}.pellet`] || ''}</td><td class="num" data-cout="s${i}.resid">${cells[`s${i}.resid`] || ''}</td></tr>`).join('');
   const harTable = `<table class="grid cul-t"><tr class="hr"><td>サンプル</td><td>回収<br>測定OD</td><td>希釈</td><td>実OD</td><td>採取量<br>(µL)</td><td>ペレット<br>用(µL)</td><td>残存<br>(µL)</td></tr>${harRows}</table>`;
+  const pelRef = `<div class="cul-pelref" data-cout="_pelref">${cells._pelref || ''}</div>`;
   if (fill) {
     // 入力画面：折りたためる4ブロック（live再計算のため .cul でまとめる）。計算式は各箇所の横に枠で表示
     return `<div class="cul" data-culbp="${bp}">
       ${sec('cond', '条件', condBody)}
-      ${sec('setup', '仕込み（植菌量・試薬）', `<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}${FB.rg}<div class="cul-sub">植菌量</div>${jikinTable}${FB.jikin}`)}
+      ${sec('setup', '仕込み（植菌量）', `<div class="cul-sub">植菌量</div>${jikinTable}${FB.jikin}`)}
       ${sec('grow', '培養中（倍加時間・到達予測）', FB.grow + cultHtml + graphBox)}
-      ${sec('harv', '誘導・回収', `<div class="cul-sub">誘導前サンプリング</div>${indTable}${FB.ind}<div class="cul-sub">回収・ペレット</div>${harTable}${FB.har}`)}
+      ${sec('harv', '誘導・回収', `<div class="cul-sub">誘導前サンプリング</div>${indTable}${FB.ind}<div class="cul-sub">回収・ペレット</div>${pelRef}${harTable}${FB.har}`)}
     </div>`;
   }
-  // 印刷・印刷イメージ：ページ送りできるよう、仕様の印刷順に「.keep」の小片を平らに並べる。計算式は該当箇所の横に枠で併記
+  // 印刷・印刷イメージ：ページ送りできるよう、印刷順に「.keep」の小片を平らに並べる。計算式は該当箇所の横に枠で併記
   const K = h => `<div class="keep cul-k">${h}</div>`;
   return [
     K(`<div class="cul-sub">条件一覧</div>${condBody}`),
-    K(`<div class="cul-sub">試薬調製（1本＝1フラスコ）</div>${rgTable}${FB.rg}`),
     K(`<div class="cul-sub">サンプル別 植菌量</div>${jikinTable}${FB.jikin}`),
     ...cultArr.map((h, i) => K(`${i === 0 ? '<div class="cul-sub">培養記録・倍加時間・到達予測</div>' + FB.grow : ''}${h}`)),
     K(`<div class="cul-sub">増殖曲線（片対数）</div>${graphBox}`),
     K(`<div class="cul-sub">誘導前サンプリング</div>${indTable}${FB.ind}`),
-    K(`<div class="cul-sub">回収・ペレット</div>${harTable}${FB.har}`),
+    K(`<div class="cul-sub">回収・ペレット</div>${pelRef}${harTable}${FB.har}`),
   ].join('');
 }
 function cultureEdHtml(b, bp) {

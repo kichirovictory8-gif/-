@@ -371,6 +371,8 @@ select.small-sel { padding: 2px 4px; font-size: 13px; }
 .sheet .cul-sub { font-weight: bold; margin: 2mm 0 0.5mm; font-size: 0.95em; }
 .sheet .cul-secbody .cul-sub:first-child { margin-top: 0; }
 .sheet .cul-k { margin: 0 0 2.5mm; }
+.sheet .cul-pelref { font-size: 0.82em; color: #7a4a00; background: #fff6e6; border: 1px solid #e3c585; border-radius: 4px; padding: 0.8mm 2mm; margin: 0.5mm 0 1mm; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.sheet .cul-pelref:empty { display: none; }
 .sheet .cul-k > .cul-sub:first-child { margin-top: 0; }
 .sheet table.cul-cond { width: auto; }
 .sheet table.cul-cond td { text-align: left; padding: 0.6mm 2mm; }
